@@ -84,7 +84,8 @@ public enum AppCommand: Equatable, Sendable {
     case newService
     /// Starts a service dated today with a template's items and a new id; the template file is not changed.
     case newServiceFromTemplate(URL)
-    /// Opens a service file with the songs the library holds, read off the main thread while `isServiceLoading`; a newer service request drops it.
+    /// Opens a service file with the songs the library holds, read off the main thread while `isServiceLoading`; a newer service request, or going on air, clearing
+    /// or editing the plan first, drops it.
     /// Items whose song or arrangement is missing are reported in `alert`.
     case openService(URL)
     /// Opens the most recently changed dated service of the library, else starts a new one; never creates the library.
@@ -265,6 +266,7 @@ public typealias ScreenID = UInt32
     /// The audience output shows only with a display chosen, and clearing the display hides it.
     public func perform(_ command: AppCommand) {
         if fullScreenVideo != nil || pendingFullScreen != nil, endsFullScreenVideo(command) { stopFullScreen() }
+        if isServiceLoading, dropsServiceLoad(command) { (serviceLoads, isServiceLoading) = (serviceLoads + 1, false) }
         switch command {
         case .setMode(let mode): if mode != self.mode { self.mode = mode }
         case .nextSlide: goToSlide(programIndex + 1)
@@ -480,6 +482,17 @@ public typealias ScreenID = UInt32
         syncLiveIndex()
     }
 
+    /// Whether a command puts something on air, clears, or edits or saves the plan: a service still loading is then dropped, as a newer request
+    /// would drop it, so it never takes what is on air off the screens or overwrites the edit later. Adds are read after the load, so they wait for it.
+    private func dropsServiceLoad(_ command: AppCommand) -> Bool {
+        switch command {
+        case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .toggleVideoPause,
+             .seekVideo, .setVideoPosition, .stopVideo, .saveService, .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem,
+             .setPresentationScaling: return true
+        default: return false
+        }
+    }
+
     /// Runs file work on `fileQueue`, off the main actor (ADR 0012, rule 3), and passes its result to `apply` on the main actor, in request order.
     private func readFiles<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value, then apply: @escaping @MainActor @Sendable (Result<Value, any Error>) -> Void) {
         fileQueue.async {
@@ -527,9 +540,9 @@ public typealias ScreenID = UInt32
         if !hasUnsavedServiceChanges { hasUnsavedServiceChanges = true }
     }
 
-    /// Reads a song file off the main actor and adds it like `add`, then, given `after` and `.end`, moves it from the end to just after that plan item;
-    /// a file that cannot be read is reported in `alert`.
-    func addToService(_ url: URL, position: ServicePosition, after: Int? = nil) {
+    /// Reads a song file off the main actor and adds it like `add`, then, given `after` and `.end`, moves it from the end to just after the plan item
+    /// with that id, or leaves it at the end when that item is gone; a file that cannot be read is reported in `alert`.
+    func addToService(_ url: URL, position: ServicePosition, after: String? = nil) {
         readFiles({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
             guard let self else { return }
             guard let song = try? read.get() else {
@@ -537,7 +550,9 @@ public typealias ScreenID = UInt32
             }
             let count = self.program.plan.items.count
             self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .song, title: song.title, song: song.id), position, songs: [song.id: song])
-            if let after { self.perform(.movePlanItem(from: count, to: after + 1)) }
+            guard let after, self.program.plan.items.count == count + 1, let item = self.program.plan.items.firstIndex(where: { $0.id == after }) else { return }
+            // Not through `perform`: this move is part of the add, so it never drops a service load asked for after it.
+            self.performService(.movePlanItem(from: count, to: item + 1))
         }
     }
 

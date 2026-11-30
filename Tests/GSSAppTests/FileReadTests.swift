@@ -4,9 +4,12 @@ import XCTest
 @testable import GSSApp
 
 extension XCTestCase {
-    /// Waits until every file read `state` started has run on its file queue and its result has been applied on the main actor.
+    /// Waits until every file read `state` started has run on its file queue and its result has been applied on the main actor;
+    /// a stuck queue fails the test after 10 seconds instead of hanging it.
     @MainActor func settle(_ state: AppState) {
-        state.fileQueue.sync {}
+        let read = expectation(description: "file reads run")
+        state.fileQueue.async { read.fulfill() }
+        wait(for: [read], timeout: 10)
         let applied = expectation(description: "file reads applied")
         DispatchQueue.main.async { applied.fulfill() }
         wait(for: [applied], timeout: 10)
@@ -81,19 +84,82 @@ extension XCTestCase {
 
     func testAMissingFileStillReportsTheSameAlertAndChangesNothing() throws {
         let (state, library) = try stateWithLibrary()
-        let missing = library.plansFolder.appendingPathComponent("missing.plan.json"), plan = state.program.plan, song = state.song
+        let missing = library.plansFolder.appendingPathComponent("missing.plan.json"), song = state.song
         let unreadableService = AppAlert(title: Strings.text("The service could not be opened."), message: Strings.text("This file is not a valid service file."))
         for command in [AppCommand.openService(missing), .newServiceFromTemplate(missing)] {
-            state.perform(command)
-            settle(state)
-            XCTAssertEqual(state.alert, unreadableService)
-            XCTAssertEqual(state.program.plan, plan)
-            XCTAssertFalse(state.isServiceLoading)
+            let (fresh, _) = try stateWithLibrary(), plan = fresh.program.plan
+            fresh.perform(command)
+            settle(fresh)
+            XCTAssertEqual(fresh.alert, unreadableService)
+            XCTAssertEqual(fresh.program.plan, plan)
+            XCTAssertFalse(fresh.isServiceLoading)
         }
         state.perform(.openLibrarySong(library.songsFolder.appendingPathComponent("missing.song.json")))
         settle(state)
         XCTAssertEqual(state.alert, AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read.")))
         XCTAssertEqual(state.song, song)
         XCTAssertNil(state.openSongFile)
+    }
+
+    /// S1b: putting something on air or clearing while a service loads drops the load, so it never takes the screens off later.
+    func testGoingOnAirWhileAServiceLoadsKeepsWhatIsOnAir() throws {
+        let (state, library) = try stateWithLibrary()
+        try library.save(hymn)
+        let url = try library.save(Plan(title: "Invented", date: "2026-11-15", items: [PlanItem(id: "a", kind: .song, song: hymn.id)])), plan = state.program.plan
+        for command in [AppCommand.goToSlide(0), .clearSlide] {
+            state.fileQueue.suspend()
+            state.perform(.openService(url))
+            state.perform(command)
+            XCTAssertFalse(state.isServiceLoading)
+            let shown = state.shownLines
+            state.fileQueue.resume()
+            settle(state)
+            XCTAssertEqual(state.program.plan, plan, "\(command)")
+            XCTAssertEqual(state.programIndex, 0, "\(command)")
+            XCTAssertEqual(state.shownLines, shown, "\(command)")
+            XCTAssertNil(state.serviceFile)
+        }
+        XCTAssertTrue(state.isCleared)
+    }
+
+    /// S1b: editing the plan while a service loads keeps the edit and drops the load; other commands, such as changing the mode, leave the load alone.
+    func testEditingTheServiceWhileAnotherLoadsKeepsTheEdit() throws {
+        let (state, library) = try stateWithLibrary()
+        let other = Plan(title: "Other Invented", date: "2026-11-15", items: []), url = try library.save(other)
+        state.fileQueue.suspend()
+        state.perform(.openService(url))
+        state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-20"))
+        XCTAssertFalse(state.isServiceLoading)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.program.plan.title, "Edited Invented")
+        XCTAssertTrue(state.hasUnsavedServiceChanges)
+        XCTAssertNil(state.serviceFile)
+        state.fileQueue.suspend()
+        state.perform(.openService(url))
+        state.perform(.setMode(.live))
+        XCTAssertTrue(state.isServiceLoading)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.program.plan, other)
+        XCTAssertEqual(state.serviceFile, url)
+    }
+
+    /// S1b: a song added after the selected item goes after that item even when the plan changes before the file is read, or at the end once it is gone.
+    func testAnAddGoesAfterTheItemSelectedWhenItWasAsked() throws {
+        let (state, library) = try stateWithLibrary()
+        let url = try library.save(hymn)
+        state.perform(.openPlan(Plan(title: "Invented", items: ["a", "b", "c"].map { PlanItem(id: $0, kind: .item, title: $0) }), songs: []))
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        for (selected, expected) in [(1, ["b", "Invented Hymn", "c"]), (0, ["Invented Hymn", "c", "Invented Hymn"])] {
+            state.perform(.selectPlanItem(selected))
+            state.fileQueue.suspend()
+            state.addOpenSongToService(atEnd: false)
+            state.perform(.removePlanItem(at: 0))
+            state.fileQueue.resume()
+            settle(state)
+            XCTAssertEqual(state.program.plan.items.map(\.title), expected)
+        }
     }
 }

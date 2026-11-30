@@ -112,7 +112,8 @@ extension AppState {
     /// Adds the Library song open in the sidebar after the plan item selected in Prepare, at the end when none is or when `atEnd`; it never goes on air.
     func addOpenSongToService(atEnd: Bool) {
         guard let url = openSongFile else { return }
-        addToService(url, position: .end, after: atEnd || mode != .prepare ? nil : selectedPlanItem)
+        let selected = atEnd || mode != .prepare ? nil : selectedPlanItem.flatMap { program.plan.items.indices.contains($0) ? program.plan.items[$0].id : nil }
+        addToService(url, position: .end, after: selected)
     }
 }
 

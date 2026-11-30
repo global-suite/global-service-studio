@@ -275,6 +275,7 @@
 /* Prepare: scaling choice that covers the screen without keeping the slide's proportion. */ "Stretch" = "Stretch";
 /* Prepare: help under the scaling choice of a presentation item. */ "Fit shows the whole slide, with the background in the bands. Fill crops the edges. Stretch fills the screen without keeping the proportion." = "Fit shows the whole slide, with the background in the bands. Fill crops the edges. Stretch fills the screen without keeping the proportion.";
 /* Live and Prepare: shown on a presentation slide while its image loads. */ "Loading slide…" = "Loading slide…";
+/* Sidebar, Service header: spoken for the spinner shown while a service is read. */ "Loading the service…" = "Loading the service…";
 /* Live and Prepare: shown on a presentation slide whose image is missing or cannot be read. */ "Slide image not found" = "Slide image not found";
 /* Alert title when a presentation's scaling cannot be saved in the library. */ "The presentation could not be saved." = "The presentation could not be saved.";
 /* Stage output: heading on a presentation slide; %1$@ is the presentation's title, %2$ld the slide's number, %3$ld the number of slides. */ "%1$@ · Slide %2$ld of %3$ld" = "%1$@ · Slide %2$ld of %3$ld";
