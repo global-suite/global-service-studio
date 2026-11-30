@@ -5,7 +5,7 @@ import XCTest
 
 extension XCTestCase {
     /// Waits until every file read `state` started has run on its file queue and its result has been applied on the main actor;
-    /// a stuck queue fails the test after 10 seconds instead of hanging it.
+    /// a stuck queue fails the test after 10 seconds instead of hanging it. It takes more turns while library reads and saves wait for each other.
     @MainActor func settle(_ state: AppState, turns: Int = 2) {
         let read = expectation(description: "file reads run")
         state.fileQueue.async { read.fulfill() }
@@ -13,7 +13,7 @@ extension XCTestCase {
         let applied = expectation(description: "file reads applied")
         DispatchQueue.main.async { applied.fulfill() }
         wait(for: [applied], timeout: 10)
-        if turns > 1 { settle(state, turns: turns - 1) }
+        if turns > 1 || state.isRunningFileStep && turns > -10 { settle(state, turns: turns - 1) }
     }
 }
 
@@ -344,6 +344,51 @@ extension XCTestCase {
         withExtendedLifetime(state.$isImportingMedia.first { !$0 }.sink { _ in imported.fulfill() }) { wait(for: [imported], timeout: 10) }
         XCTAssertEqual(try old.media().count, 0)
         XCTAssertEqual(try Library.open(new).media().count, 1)
+    }
+
+    /// S1c (M-A): reopening the song being saved shows what was saved.
+    func testReopeningTheSongBeingSavedShowsTheSavedEdits() throws {
+        let (state, library) = try stateWithLibrary()
+        let url = try library.save(hymn)
+        state.perform(.openLibrarySong(url)); settle(state)
+        state.perform(.setLines(sectionID: state.song.sections[0].id, lines: ["Edited invented line"]))
+        let edited = state.song
+        state.fileQueue.suspend()
+        state.perform(.saveSong)
+        state.perform(.openLibrarySong(url))
+        state.fileQueue.resume()
+        settle(state, turns: 3)
+        XCTAssertEqual(try library.songs().songs.map(\.song), [edited])
+        XCTAssertEqual(state.song, edited, "the song reopened is the one just saved")
+    }
+
+    /// S1c (M-A): reopening the service being saved shows what was saved.
+    func testReopeningTheServiceBeingSavedShowsTheSavedEdits() throws {
+        let (state, library) = try stateWithLibrary()
+        let url = try library.save(Plan(title: "Invented", date: "2026-11-15", items: []))
+        state.perform(.openService(url)); settle(state)
+        state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-15"))
+        let edited = state.program.plan
+        state.fileQueue.suspend()
+        state.perform(.saveService)
+        state.perform(.openService(url))
+        state.fileQueue.resume()
+        settle(state, turns: 3)
+        XCTAssertEqual(try library.plans().plans.map(\.plan), [edited])
+        XCTAssertEqual(state.program.plan, edited, "the service reopened is the one just saved")
+        XCTAssertFalse(state.hasUnsavedServiceChanges)
+    }
+
+    /// S1c: a write that failed before quitting does not keep the app open.
+    func testAWriteThatFailedBeforeQuittingDoesNotCancelIt() throws {
+        let (state, library) = try stateWithLibrary()
+        try breakPlans(library)
+        state.perform(.saveService); settle(state)
+        XCTAssertEqual(state.alert?.title, Strings.text("The service could not be saved."))
+        var finished: [Bool] = []
+        state.finishWrites { finished.append($0) }
+        settle(state)
+        XCTAssertEqual(finished, [true])
     }
 
     /// S1c: quitting waits for the writes asked for before it, and only a failed write keeps the app open.
