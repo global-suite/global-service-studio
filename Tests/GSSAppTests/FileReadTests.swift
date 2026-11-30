@@ -1,5 +1,6 @@
 import GSSCore
 import GSSLibrary
+import os
 import XCTest
 @testable import GSSApp
 
@@ -13,7 +14,9 @@ extension XCTestCase {
         let applied = expectation(description: "file reads applied")
         DispatchQueue.main.async { applied.fulfill() }
         wait(for: [applied], timeout: 10)
-        if turns > 1 || state.isRunningFileStep && turns > -10 { settle(state, turns: turns - 1) }
+        guard turns > 1 || state.isRunningFileStep else { return }
+        guard turns > -10 else { return XCTFail("A library read or save is still running after the last turn; the chain of steps stalled.") }
+        settle(state, turns: turns - 1)
     }
 }
 
@@ -387,6 +390,17 @@ extension XCTestCase {
         XCTAssertEqual(state.alert?.title, Strings.text("The service could not be saved."))
         var finished: [Bool] = []
         state.finishWrites { finished.append($0) }
+        settle(state)
+        XCTAssertEqual(finished, [true])
+    }
+
+    /// S1c: quitting also waits for a job that an earlier job's result queues on the file queue, outside the library steps.
+    func testQuittingWaitsForAJobQueuedByAResult() throws {
+        let (state, _) = try stateWithLibrary()
+        let queue = state.fileQueue, ran = OSAllocatedUnfairLock(initialState: false)
+        queue.async { DispatchQueue.main.async { queue.async { usleep(200_000); ran.withLock { $0 = true } } } }
+        var finished: [Bool] = []
+        state.finishWrites { _ in finished.append(ran.withLock { $0 }) }
         settle(state)
         XCTAssertEqual(finished, [true])
     }

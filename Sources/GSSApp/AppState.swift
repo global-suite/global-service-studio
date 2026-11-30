@@ -598,7 +598,13 @@ public typealias ScreenID = UInt32
     /// Quitting waits for it, so a write asked for just before is on disk, or its alert shows, before the app ends.
     func finishWrites(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
         let failures = writeFailures
-        fileStep { [weak self] next in self?.afterPendingChanges { [weak self] in done((self?.writeFailures ?? failures) == failures); next() } }
+        fileStep { [weak self] next in
+            self?.afterPendingChanges { [weak self] in
+                // One more turn, for a write that the result of an earlier job queued outside the steps.
+                guard let self else { return done(true) }
+                self.readFiles({}) { [weak self] _ in done((self?.writeFailures ?? failures) == failures); next() }
+            }
+        }
     }
 
     /// Reads a plan and its file with `read` and resolves it against the library, both off the main actor, then makes it the service;
