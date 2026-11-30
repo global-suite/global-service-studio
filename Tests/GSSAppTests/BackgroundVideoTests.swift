@@ -129,7 +129,7 @@ import XCTest
             state.perform(.clearBackground)
             state.perform(.setBackground(.video(url)))
             waitFor(.video(url), in: state)
-            weak let released = state.backgroundVideo
+            weak var released = state.backgroundVideo
             let player = try XCTUnwrap(state.backgroundVideo?.player)
             autoreleasepool { state.perform(leave) }
             if case .setBackground(.video) = leave { waitFor(.video(other), in: state) }

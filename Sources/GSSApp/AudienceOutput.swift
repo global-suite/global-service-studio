@@ -131,7 +131,8 @@ enum OutputMenu {
     private weak var operatorWindow: NSWindow?
     private let screens: () -> [ScreenInfo]
     private var subscription: AnyCancellable?
-    private var observer: NSObjectProtocol?
+    // Set once in init on the main thread; the nonisolated deinit is its last use, and removing an observer is thread-safe.
+    nonisolated(unsafe) private var observer: NSObjectProtocol?
     private var preloading: AnyCancellable?
 
     /// The audience controller preloads the next slide's image into `imageCache` whenever the live slide or the program changes.
@@ -155,7 +156,7 @@ enum OutputMenu {
         }
     }
 
-    isolated deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
     /// Each role's menu title, show and hide items, shortcut with Command-Shift, and message when only one display is connected.
     private static let texts: [OutputRole: (title: String, show: String, hide: String, key: String, connect: String)] = [

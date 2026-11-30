@@ -95,7 +95,7 @@ import XCTest
         state.perform(.seekVideo(by: -10))
         XCTAssertEqual(state.videoClock.elapsed, 2, accuracy: 0.5)
 
-        weak let released = state.fullScreenPlayer
+        weak var released = state.fullScreenPlayer
         autoreleasepool { state.perform(.stopVideo) }
         XCTAssertNil(state.fullScreenVideo)
         XCTAssertNil(released, "stop releases the player")

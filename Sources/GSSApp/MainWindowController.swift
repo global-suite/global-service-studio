@@ -16,7 +16,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     let modeControl = NSSegmentedControl(labels: AppMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let splitViewController = NSSplitViewController()
     private var subscription, alertSubscription: AnyCancellable?
-    private var keyMonitor: Any?
+    // Set once in init on the main thread; the nonisolated deinit is its last use, as before the Swift 6 migration.
+    nonisolated(unsafe) private var keyMonitor: Any?
 
     init(state: AppState, appearance: Appearance = .standard) {
         self.state = state
@@ -47,7 +48,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.handleKey($0) ?? $0 }
     }
 
-    isolated deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
+    deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     @objc func selectMode(_ sender: NSMenuItem) { state.perform(.setMode(AppMode.allCases[sender.tag])) }
