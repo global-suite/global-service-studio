@@ -10,6 +10,8 @@ enum TestHome {
     static let folder: URL = {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSTestHome-\(UUID().uuidString)")
         setenv("CFFIXED_USER_HOME", folder.path, 1)
+        // Checked before any state exists, so a Foundation that ignored the variable stops the run before a test can write anywhere.
+        precondition(AppSettings.defaultLibraryFolder.path.hasPrefix(folder.path), "tests would use \(AppSettings.defaultLibraryFolder.path)")
         return folder
     }()
 }

@@ -44,10 +44,13 @@ final class BlockingCallTests: XCTestCase {
             for call in calls {
                 let found = try NSRegularExpression(pattern: call.pattern).numberOfMatches(in: code, range: NSRange(code.startIndex..., in: code))
                 let expected = allowed["\(name)|\(call.name)"] ?? 0
-                XCTAssertLessThanOrEqual(found, expected, """
+                XCTAssertEqual(found, expected, found > expected ? """
                     Sources/GSSApp/\(name) has \(found) × \(call.name), \(expected) reviewed. A new blocking call must not run on the main actor (ADR 0012, rule 3): \
                     move it to fileQueue, mediaQueue, indexQueue or a nonisolated helper; if it already runs off the main actor, add it to `reviewed` in \
                     BlockingCallTests.swift with the reason.
+                    """ : """
+                    Sources/GSSApp/\(name) has \(found) × \(call.name), \(expected) reviewed. A reviewed call was removed or moved: lower its count in \
+                    `reviewed` in BlockingCallTests.swift, so the list keeps describing the code.
                     """)
             }
         }
