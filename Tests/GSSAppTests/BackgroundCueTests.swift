@@ -6,12 +6,11 @@ import XCTest
 @testable import GSSApp
 
 /// Song and part backgrounds go on air when the program reaches them (issue #122); every text here is invented.
-final class BackgroundCueTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class BackgroundCueTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundCueTests-\(UUID().uuidString)")
     private let navy = ThemeBackground(kind: .color, color: "#0B1F3A")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundCueTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 

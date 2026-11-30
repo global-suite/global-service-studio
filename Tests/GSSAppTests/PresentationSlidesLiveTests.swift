@@ -6,7 +6,7 @@ import XCTest
 @testable import GSSApp
 
 /// Presentation slides in Live and their scaling in Prepare (issue #133); every text and image here is invented.
-final class PresentationSlidesLiveTests: XCTestCase {
+@MainActor final class PresentationSlidesLiveTests: XCTestCase {
     private let dawn = Song(title: "Dawn Invented", language: "en", sections: [
         SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Dawn one"])]),
     ])

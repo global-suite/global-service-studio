@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What the audience screens show right now, in plain words, such as
 /// "On screen: Lyrics · Chorus · 2 of 2 · Background: Waves (video, muted, looping)".
-func onScreenText(_ state: AppState, language: String = Strings.language) -> String {
+@MainActor func onScreenText(_ state: AppState, language: String = Strings.language) -> String {
     let text = { Strings.text($0, language: language) }
     if let video = state.fullScreenVideo {
         return String(format: text("On screen: Full-screen video: %@ · lyrics hidden until it ends"), OnScreenLine.name(of: video))
@@ -29,8 +29,8 @@ struct OnScreenLine: View {
     /// The button goes under the text in a narrow column.
     let stacked: Bool
 
-    static func name(of url: URL) -> String { url.deletingPathExtension().lastPathComponent }
-    static func videoBackground(_ name: String, language: String = Strings.language) -> String {
+    nonisolated static func name(of url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+    nonisolated static func videoBackground(_ name: String, language: String = Strings.language) -> String {
         String(format: Strings.text("Background: %@ (video, muted, looping)", language: language), name)
     }
 

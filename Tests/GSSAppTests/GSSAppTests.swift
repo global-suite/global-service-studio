@@ -6,7 +6,7 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class GSSAppTests: XCTestCase {
+@MainActor final class GSSAppTests: XCTestCase {
     private func strings(_ language: String) throws -> [String: String] {
         let url = try XCTUnwrap(Strings.bundle.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language))
         return try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String])

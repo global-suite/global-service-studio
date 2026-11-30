@@ -5,7 +5,7 @@ import XCTest
 @testable import GSSApp
 
 /// Live shows only the items of the plan (issue #82); every text here is invented.
-final class ProgramTests: XCTestCase {
+@MainActor final class ProgramTests: XCTestCase {
     private let dawn = ProgramTests.song("Dawn Invented", ["Dawn one", "Dawn two", "Dawn three"]), dusk = ProgramTests.song("Dusk Invented", ["Dusk one"])
     private let talk = PlanItem(id: "talk", kind: .item, title: "Talk")
 

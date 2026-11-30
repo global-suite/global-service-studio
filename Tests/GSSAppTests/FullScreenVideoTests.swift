@@ -5,11 +5,10 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class FullScreenVideoTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class FullScreenVideoTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSFullScreenVideoTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSFullScreenVideoTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 

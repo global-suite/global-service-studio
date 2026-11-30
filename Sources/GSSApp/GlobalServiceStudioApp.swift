@@ -4,7 +4,7 @@ import GSSLibrary
 /// Starts the application.
 public enum GlobalServiceStudioApp {
     /// Runs the app until it quits.
-    public static func run() {
+    @MainActor public static func run() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -13,7 +13,7 @@ public enum GlobalServiceStudioApp {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = AppSettings()
     private lazy var state = AppState(settings: settings, indexURL: LibraryIndex.defaultURL)
     private lazy var settingsWindow = SettingsWindowController(state: state, settings: settings)

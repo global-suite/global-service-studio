@@ -6,11 +6,10 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class BackgroundTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class BackgroundTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
@@ -99,7 +98,7 @@ final class BackgroundTests: XCTestCase {
         let text = folder.appendingPathComponent("notes.png")
         try Data("Invented placeholder words".utf8).write(to: text)
         state.perform(.setBackground(.color("#0B1F3A")))
-        for invalid in [text, folder.appendingPathComponent("missing.png"), folder!] { state.perform(.setBackground(.image(invalid))) }
+        for invalid in [text, folder.appendingPathComponent("missing.png"), folder] { state.perform(.setBackground(.image(invalid))) }
         XCTAssertEqual(state.background, .color("#0B1F3A"), "a file that is not a readable image is ignored")
         XCTAssertNil(state.backgroundImage)
 

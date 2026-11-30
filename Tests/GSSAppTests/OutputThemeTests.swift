@@ -5,7 +5,7 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class OutputThemeTests: XCTestCase {
+@MainActor final class OutputThemeTests: XCTestCase {
     private func lyrics(_ theme: Theme) throws -> ThemeSlot { try XCTUnwrap(theme.slots[Theme.lyricsSlot]) }
 
     private func assertRect(_ rect: CGRect, _ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {

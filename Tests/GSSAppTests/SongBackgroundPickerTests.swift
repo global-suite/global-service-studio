@@ -8,11 +8,10 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class SongBackgroundPickerTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class SongBackgroundPickerTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSSongBackgroundPickerTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSSongBackgroundPickerTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 

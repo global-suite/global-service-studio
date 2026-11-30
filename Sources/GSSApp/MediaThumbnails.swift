@@ -4,7 +4,7 @@ import GSSLibrary
 import ImageIO
 
 /// What a media tile shows: a small picture, the size in pixels and, for a video, the length in seconds; nil when unknown.
-struct MediaPreview: Equatable, @unchecked Sendable {
+struct MediaPreview: Equatable, Sendable {
     let image: CGImage?
     let pixelSize: CGSize?
     let duration: Double?

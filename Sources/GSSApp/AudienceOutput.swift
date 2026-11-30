@@ -123,7 +123,7 @@ enum OutputMenu {
 }
 
 /// Owns one output's menu and window, for the audience, key or stage role. The menu changes the state through commands; the window follows the state.
-final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValidation {
+@MainActor final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let state: AppState
     let role: OutputRole
     let menu: NSMenu
@@ -131,7 +131,8 @@ final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValida
     private weak var operatorWindow: NSWindow?
     private let screens: () -> [ScreenInfo]
     private var subscription: AnyCancellable?
-    private var observer: NSObjectProtocol?
+    // Set once in init on the main thread; the nonisolated deinit is its last use, and removing an observer is thread-safe.
+    nonisolated(unsafe) private var observer: NSObjectProtocol?
     private var preloading: AnyCancellable?
 
     /// The audience controller preloads the next slide's image into `imageCache` whenever the live slide or the program changes.
@@ -151,7 +152,7 @@ final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValida
                 .sink { [weak state] _ in state?.preloadNextSlideImage(cache: imageCache) }
         }
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.screensChanged()
+            MainActor.assumeIsolated { self?.screensChanged() }
         }
     }
 

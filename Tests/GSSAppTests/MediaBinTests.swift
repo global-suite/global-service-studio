@@ -5,11 +5,10 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class MediaBinTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class MediaBinTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSMediaBinTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSMediaBinTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 

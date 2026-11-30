@@ -83,7 +83,7 @@ struct MediaLayer: View {
 }
 
 /// The Background submenu of the Output menu, until the media bin exists: choose an image or a video, a preset color, or clear.
-final class BackgroundMenuController: NSObject, NSMenuItemValidation {
+@MainActor final class BackgroundMenuController: NSObject, NSMenuItemValidation {
     /// The preset colors, by localization key.
     static let presets = [("Black", "#000000"), ("Dark Blue", "#0B1F3A"), ("Dark Gray", "#2B2B2B")]
     let state: AppState

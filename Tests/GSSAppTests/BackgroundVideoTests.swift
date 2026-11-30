@@ -6,11 +6,10 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class BackgroundVideoTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class BackgroundVideoTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundVideoTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundVideoTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
@@ -94,7 +93,7 @@ final class BackgroundVideoTests: XCTestCase {
         state.perform(.setBackground(.color("#0B1F3A")))
         var published: [Background] = []
         let subscription = state.$background.dropFirst().sink { published.append($0) }
-        for invalid in [text, folder.appendingPathComponent("missing.mp4"), folder!, URL(string: "https://example.com/loop.mp4")!] {
+        for invalid in [text, folder.appendingPathComponent("missing.mp4"), folder, URL(string: "https://example.com/loop.mp4")!] {
             XCTAssertNil(BackgroundVideo(url: invalid), invalid.lastPathComponent)
             state.perform(.setBackground(.video(invalid)))
         }

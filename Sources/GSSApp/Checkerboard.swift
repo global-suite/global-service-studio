@@ -39,7 +39,7 @@ enum PreviewBackdrop: Equatable {
 
 /// The backdrop of a preview of an output with a role: the audience shows what is on its media layer, else the checkerboard;
 /// the key its key color and the stage black, as their outputs do. The theme's screen color never counts as a background.
-func previewBackdrop(state: AppState, role: OutputRole) -> PreviewBackdrop {
+@MainActor func previewBackdrop(state: AppState, role: OutputRole) -> PreviewBackdrop {
     switch role {
     case .key: return .keyColor(KeyOutputView.background(state))
     case .stage: return .black

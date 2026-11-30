@@ -1,5 +1,6 @@
 import AppKit
 import GSSLibrary
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -40,7 +41,7 @@ struct MediaBin: View {
     /// When set, as in Prepare's background picker, a click passes the file here instead of putting it on air, and nothing plays.
     var onChoose: ((MediaFile) -> Void)?
 
-    static func name(of file: MediaFile) -> String { ((file.path as NSString).lastPathComponent as NSString).deletingPathExtension }
+    nonisolated static func name(of file: MediaFile) -> String { ((file.path as NSString).lastPathComponent as NSString).deletingPathExtension }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -108,16 +109,18 @@ struct MediaBin: View {
     }
 
     private func drop(_ providers: [NSItemProvider]) -> Bool {
-        let group = DispatchGroup(), lock = NSLock()
-        var urls: [URL] = []
+        let group = DispatchGroup(), loaded = OSAllocatedUnfairLock(initialState: [URL]())
         for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             group.enter()
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                if let url { lock.lock(); urls.append(url); lock.unlock() }
+                if let url { loaded.withLock { $0.append(url) } }
                 group.leave()
             }
         }
-        group.notify(queue: .main) { [state] in if !urls.isEmpty { state.perform(.importMedia(urls)) } }
+        group.notify(queue: .main) { [state] in
+            let urls = loaded.withLock { $0 }
+            if !urls.isEmpty { MainActor.assumeIsolated { state.perform(.importMedia(urls)) } }
+        }
         return true
     }
 }

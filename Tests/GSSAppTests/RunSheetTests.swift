@@ -4,7 +4,7 @@ import XCTest
 @testable import GSSApp
 
 /// The run sheet, the service start time and the add-to-service shortcuts (issue #102); every text here is invented.
-final class RunSheetTests: XCTestCase {
+@MainActor final class RunSheetTests: XCTestCase {
     private func item(_ id: String, _ kind: PlanItemKind, _ length: Double?) -> PlanItem {
         PlanItem(id: id, kind: kind, title: id, length: length)
     }
