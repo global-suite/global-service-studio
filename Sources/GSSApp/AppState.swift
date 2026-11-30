@@ -482,13 +482,13 @@ public typealias ScreenID = UInt32
         syncLiveIndex()
     }
 
-    /// Whether a command puts something on air, clears, or edits or saves the plan: a service still loading is then dropped, as a newer request
+    /// Whether a command puts something on air, clears, or edits the plan: a service still loading is then dropped, as a newer request
     /// would drop it, so it never takes what is on air off the screens or overwrites the edit later. Adds are read after the load, so they wait for it.
+    /// Pausing or seeking a video and saving change nothing the load would undo, so they keep it.
     private func dropsServiceLoad(_ command: AppCommand) -> Bool {
         switch command {
-        case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .toggleVideoPause,
-             .seekVideo, .setVideoPosition, .stopVideo, .saveService, .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem,
-             .setPresentationScaling: return true
+        case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .stopVideo,
+             .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem, .setPresentationScaling: return true
         default: return false
         }
     }
@@ -550,7 +550,7 @@ public typealias ScreenID = UInt32
             }
             let count = self.program.plan.items.count
             self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .song, title: song.title, song: song.id), position, songs: [song.id: song])
-            guard let after, self.program.plan.items.count == count + 1, let item = self.program.plan.items.firstIndex(where: { $0.id == after }) else { return }
+            guard let after, position == .end, self.program.plan.items.count == count + 1, let item = self.program.plan.items.firstIndex(where: { $0.id == after }) else { return }
             // Not through `perform`: this move is part of the add, so it never drops a service load asked for after it.
             self.performService(.movePlanItem(from: count, to: item + 1))
         }

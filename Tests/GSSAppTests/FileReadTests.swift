@@ -162,4 +162,46 @@ extension XCTestCase {
             XCTAssertEqual(state.program.plan.items.map(\.title), expected)
         }
     }
+
+    /// S1b: the launch sequence, and pausing a video or saving while a service loads, keep the load: they change nothing it would undo.
+    func testLaunchCommandsAndSavingKeepAPendingLoad() throws {
+        let (state, library) = try stateWithLibrary()
+        let plan = Plan(title: "Launch Invented", date: "2026-11-15", items: []), url = try library.save(plan)
+        state.fileQueue.suspend()
+        for command in [AppCommand.openLaunchService, .openMostRecentSong, .setMode(.live), .toggleVideoPause, .seekVideo(by: 5)] {
+            state.perform(command)
+        }
+        XCTAssertTrue(state.isServiceLoading)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.program.plan, plan)
+        XCTAssertEqual(state.serviceFile?.resolvingSymlinksInPath(), url.resolvingSymlinksInPath(), "the launch lists plans under the resolved temporary path")
+        XCTAssertFalse(state.isServiceLoading)
+        // Saving the current service while another one opens keeps the opening.
+        let next = Plan(title: "Next Invented", date: "2026-11-16", items: []), nextURL = try library.save(next)
+        state.fileQueue.suspend()
+        state.perform(.openService(nextURL))
+        state.perform(.saveService)
+        XCTAssertTrue(state.isServiceLoading)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.program.plan, next)
+        XCTAssertEqual(state.serviceFile, nextURL)
+    }
+
+    /// S1b: every command that puts something on air or clears drops a pending load.
+    func testEveryOnAirCommandDropsAPendingLoad() throws {
+        let (state, library) = try stateWithLibrary()
+        let url = try library.save(Plan(title: "Other Invented", date: "2026-11-15", items: [])), plan = state.program.plan
+        for command in [AppCommand.goToSlide(0), .nextSlide, .previousSlide, .clearSlide, .clearAll] {
+            state.fileQueue.suspend()
+            state.perform(.openService(url))
+            state.perform(command)
+            XCTAssertFalse(state.isServiceLoading, "\(command)")
+            state.fileQueue.resume()
+            settle(state)
+            XCTAssertEqual(state.program.plan, plan, "\(command)")
+            XCTAssertNil(state.serviceFile, "\(command)")
+        }
+    }
 }
