@@ -37,6 +37,7 @@ import XCTest
         let deck = Presentation.importedDeck(id: id, title: "Invented Deck", images: images, notes: ["Invented note"])
         let url = try library.save(deck), state = AppState()
         state.perform(.chooseLibraryFolder(library.folder))
+        settle(state)
         let plan = Plan(title: "Invented", items: [PlanItem(id: "dawn", kind: .song, song: dawn.id), PlanItem(id: "deck", kind: .presentation, presentation: id)])
         state.perform(.openPlan(plan, songs: [dawn], presentations: [deck]))
         return (library, deck, url, state)
@@ -45,7 +46,12 @@ import XCTest
     func testScalingRewritesEverySlideSavesTheFileAndTheProgramFollowsInPlace() throws {
         let (library, deck, url, state) = try live()
         state.perform(.goToSlide(2))
+        state.fileQueue.suspend()
         state.perform(.setPresentationScaling(id: deck.id, .fill))
+        XCTAssertEqual(state.program.presentations[deck.id], deck, "nothing changes until the file is written off the main thread")
+        XCTAssertEqual(try library.loadPresentation(at: url), deck)
+        state.fileQueue.resume()
+        settle(state)
         let saved = try library.loadPresentation(at: url)
         XCTAssertEqual(saved.slides.flatMap(\.elements).map(\.scaling), [.fill, .fill, .fill])
         XCTAssertEqual(saved.slides.map(\.notes), deck.slides.map(\.notes))
@@ -56,6 +62,7 @@ import XCTest
         XCTAssertEqual(state.liveProgramSlide?.scaling, .fill)
         XCTAssertNil(state.alert)
         state.perform(.setPresentationScaling(id: deck.id, .stretch))
+        settle(state)
         XCTAssertEqual(try library.loadPresentation(at: url).slides.flatMap(\.elements).map(\.scaling), [.stretch, .stretch, .stretch])
         XCTAssertEqual(state.programIndex, 2)
     }
@@ -76,6 +83,7 @@ import XCTest
         try FileManager.default.removeItem(at: url)
         let program = state.program
         state.perform(.setPresentationScaling(id: deck.id, .fill))
+        settle(state)
         XCTAssertEqual(state.program, program)
         XCTAssertEqual(state.alert?.title, Strings.text("The presentation could not be saved."))
         XCTAssertEqual(Strings.text("The presentation could not be saved.", language: "es"), "No se pudo guardar la presentación.")

@@ -30,7 +30,7 @@ import XCTest
     /// A song with one slide, then the deck: program slides 0 (song), 1, 2 and 3 (deck).
     private func running(library: URL? = nil) -> AppState {
         let deck = deck, state = AppState()
-        if let library { state.perform(.chooseLibraryFolder(library)) }
+        if let library { state.perform(.chooseLibraryFolder(library)); settle(state) }
         let items = [PlanItem(id: "dawn", kind: .song, song: dawn.id), PlanItem(id: "deck", kind: .presentation, presentation: deck.id)]
         state.perform(.openPlan(Plan(title: "Invented", items: items), songs: [dawn], presentations: [deck]))
         return state

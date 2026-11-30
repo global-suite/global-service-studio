@@ -33,6 +33,7 @@ import XCTest
     private func running(_ backgrounds: SongBackgrounds?, sequence: [String] = ["v1", "c", "v1"]) -> AppState {
         let state = AppState(), morning = song("Morning Invented", backgrounds), evening = song("Evening Invented", nil)
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         var item = PlanItem(id: "morning", kind: .song, song: morning.id)
         item.sequence = sequence
         let plan = Plan(title: "Invented", items: [item, PlanItem(id: "talk", kind: .item, title: "Talk"), PlanItem(id: "evening", kind: .song, song: evening.id)])
@@ -305,6 +306,8 @@ import XCTest
         let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png")))
         let other = try otherFolder(), image = try png("a.png", library: other)
         state.perform(.chooseLibraryFolder(other))
+        // The folder opens, then its cue images are decoded ahead.
+        settle(state)
         settle(state)
         goWithoutFileWork(state, to: 0)
         XCTAssertEqual(state.background, .image(image))
@@ -317,6 +320,8 @@ import XCTest
             if picker {
                 state.perform(.loadSong(try XCTUnwrap(state.program.songs.values.first { $0.title == "Morning Invented" })))
                 state.perform(.setSongBackground(section: nil, file: file))
+                // The file is imported, then its image is decoded ahead.
+                settle(state)
             } else {
                 state.perform(.importMedia([file]))
                 waitFor(false, state.$isImportingMedia)

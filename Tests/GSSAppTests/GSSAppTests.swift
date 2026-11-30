@@ -574,10 +574,12 @@ import XCTest
         XCTAssertEqual(settings.libraryFolder.path, NSHomeDirectory() + "/Documents/Global Service Studio Library")
         let state = AppState(settings: settings)
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         XCTAssertEqual([state.libraryFolder, settings.libraryFolder].map(\.path), [folder.path, folder.path])
         state.perform(.saveSong)
         state.perform(.setLines(sectionID: "b", lines: ["Invented words"]))
         state.perform(.saveSong)
+        settle(state)
         XCTAssertEqual(try Library.open(folder).songs().songs.map(\.song), [state.song])
         XCTAssertNil(state.alert)
         let menu = MainMenu.make(output: NSMenu(), services: ServiceMenus(state: state))
@@ -593,6 +595,7 @@ import XCTest
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("Invented notes".utf8).write(to: folder.appendingPathComponent("notes.txt"))
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         XCTAssertEqual(state.libraryFolder, previous)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["notes.txt"])
         XCTAssertEqual(state.alert, AppAlert(title: Strings.text("The library folder could not be opened."),
@@ -603,6 +606,7 @@ import XCTest
     func testOpenMostRecentSongLoadsTheLatestSongOrKeepsTheSample() throws {
         let state = AppState(), folder = libraryFolder(), sample = state.song
         state.perform(.chooseLibraryFolder(folder.appendingPathComponent("Missing")))
+        settle(state)
         try FileManager.default.removeItem(at: folder)
         state.perform(.openMostRecentSong)
         settle(state)
@@ -611,6 +615,7 @@ import XCTest
         let song = try PlainTextSongImporter.song(from: "Invented words", fallbackTitle: "Placeholder")
         try Library.open(folder).save(song)
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         state.perform(.openMostRecentSong)
         settle(state)
         XCTAssertEqual(state.song, song)
@@ -728,6 +733,7 @@ import XCTest
         let indexes = libraryFolder()
         let state = AppState(indexURL: { indexes.appendingPathComponent("\($0.id.uuidString).sqlite") })
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         waitForLibrary(state)
         return state
     }
@@ -780,6 +786,7 @@ import XCTest
         let state = libraryState(folder)
         state.perform(.loadSong(try invented("Alba Invented")))
         state.perform(.saveSong)
+        settle(state)
         XCTAssertFalse(state.isLibraryLoading)
         XCTAssertEqual(state.librarySongs.map(\.title), ["Alba Invented", "Zeta Invented"])
         XCTAssertEqual(state.openSongFile, state.librarySongs.first?.url)
@@ -792,6 +799,7 @@ import XCTest
         XCTAssertEqual(state.libraryProblems, [])
         XCTAssertEqual(Strings.text("Save a song with ⌘S or open a song file with ⌘O.", language: "es"), "Guarda una canción con ⌘S o abre un archivo de canción con ⌘O.")
         state.perform(.saveSong)
+        settle(state)
         waitForLibrary(state)
         XCTAssertEqual(state.librarySongs.map(\.id), [state.song.id])
     }
@@ -824,12 +832,14 @@ import XCTest
         state.perform(.loadSong(try invented("Alba Invented")))
         state.perform(.saveSong)
         queue.resume()
+        settle(state)
         waitForLibrary(state)
         XCTAssertNil(state.alert)
         XCTAssertEqual(state.librarySongs.map(\.title), ["First Invented"])
         state.perform(.setLibrarySearch(""))
         XCTAssertEqual(state.librarySongs.map(\.title), ["Alba Invented", "First Invented"])
         state.perform(.chooseLibraryFolder(second))
+        settle(state)
         waitForLibrary(state)
         XCTAssertEqual(state.librarySongs.map(\.title), ["Second Invented"])
     }
