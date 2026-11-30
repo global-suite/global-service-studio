@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import GSSCore
+import ImageIO
 import SwiftUI
 import XCTest
 @testable import GSSApp
@@ -94,7 +95,9 @@ import XCTest
         var published: [Background] = []
         let subscription = state.$background.dropFirst().sink { published.append($0) }
         for invalid in [text, folder.appendingPathComponent("missing.mp4"), folder, URL(string: "https://example.com/loop.mp4")!] {
-            XCTAssertNil(BackgroundVideo(url: invalid), invalid.lastPathComponent)
+            let checked = expectation(description: invalid.lastPathComponent)
+            Task { let playable = await BackgroundVideo.isPlayableVideo(at: invalid); XCTAssertFalse(playable, invalid.lastPathComponent); checked.fulfill() }
+            wait(for: [checked], timeout: 10)
             state.perform(.setBackground(.video(invalid)))
         }
         spin()
@@ -102,6 +105,39 @@ import XCTest
         XCTAssertNil(state.backgroundVideo)
         XCTAssertEqual(published, [])
         subscription.cancel()
+    }
+
+    /// Choosing a file that is not a video never cancels a video still preparing, nor the one on air.
+    func testAnUnplayableChoiceNeverCancelsAPlayableVideo() throws {
+        let state = AppState(), url = try clip(), text = folder.appendingPathComponent("notes.mp4")
+        try Data("Invented placeholder words".utf8).write(to: text)
+        state.perform(.setBackground(.video(url)))
+        state.perform(.setBackground(.video(text)))
+        waitFor(.video(url), in: state)
+        let video = try XCTUnwrap(state.backgroundVideo)
+        state.perform(.setBackground(.video(text)))
+        spin()
+        XCTAssertTrue(state.backgroundVideo === video)
+        XCTAssertEqual(video.player.rate, 1)
+    }
+
+    /// The last choice wins: a video chosen again after an image that is still decoding stays on air.
+    func testTheSameVideoChosenAgainWinsOverAnImageStillDecoding() throws {
+        let state = AppState(), url = try clip(), image = folder.appendingPathComponent("light.png")
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 2, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(image as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        state.perform(.setBackground(.video(url)))
+        state.fileQueue.suspend()
+        state.perform(.setBackground(.image(image)))
+        state.perform(.setBackground(.video(url)))
+        spin(1)
+        state.fileQueue.resume()
+        settle(state)
+        spin()
+        XCTAssertEqual(state.background, .video(url))
     }
 
     func testTheSameVideoKeepsItsPlayerAndSlideChangesNeverTouchIt() throws {

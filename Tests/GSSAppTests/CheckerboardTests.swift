@@ -96,6 +96,7 @@ import XCTest
         XCTAssertEqual(previewBackdrop(state: state, role: .key), .keyColor(KeyColor.green.rgba), "the key preview keeps its key color")
         XCTAssertEqual(previewBackdrop(state: state, role: .stage), .black)
         state.perform(.setBackground(.image(try png())))
+        settle(state)
         XCTAssertEqual(previewBackdrop(state: state, role: .audience), .media(.image(try XCTUnwrap(state.backgroundImage))))
         state.perform(.clearBackground)
         XCTAssertEqual(previewBackdrop(state: state, role: .audience), .checkerboard, "clearing the background brings the checkerboard back")

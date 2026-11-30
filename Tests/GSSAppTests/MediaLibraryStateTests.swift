@@ -82,6 +82,7 @@ import XCTest
         XCTAssertEqual(state.background(for: file), .image(url))
         XCTAssertFalse(state.isOnAir(file))
         state.perform(.setBackground(state.background(for: file)))
+        settle(state)
         XCTAssertEqual(state.background, .image(url))
         XCTAssertNotNil(state.backgroundImage)
         XCTAssertTrue(state.isOnAir(file))

@@ -93,7 +93,7 @@ import XCTest
         XCTAssertNil(backgroundCue(previous: enter, current: ProgramPosition(item: "b", part: 0, section: "v1", songBackground: nil, partBackground: nil)), "a song without one")
 
         XCTAssertEqual(Background(cue: navy, library: folder), .color("#0B1F3A"))
-        XCTAssertNil(Background(cue: image, library: folder), "a missing file is skipped")
+        XCTAssertEqual(Background(cue: image, library: folder), .image(folder.appendingPathComponent("Media/a.png")), "a missing file is checked off the main thread")
         XCTAssertNil(Background(cue: media(.image, "../outside.png"), library: folder))
     }
 
@@ -101,6 +101,7 @@ import XCTest
         let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"), sections: ["c": navy]))
         let image = try png("a.png")
         state.perform(.nextSlide)
+        settle(state)
         XCTAssertEqual(state.background, .image(image), "the song's default goes on air with it")
         state.perform(.nextSlide)
         XCTAssertEqual(state.background, .image(image))
@@ -116,7 +117,24 @@ import XCTest
         state.perform(.goToSlide(6))
         state.perform(.setBackground(.color("#2B2B2B")))
         state.perform(.previousSlide)
+        settle(state)
         XCTAssertEqual(state.background, .image(image), "going back into the song is entering it; its last part has none")
+    }
+
+    /// ADR 0012 rule 3: a cue's image is decoded off the main thread when it goes live: the words go live at once and the image shows
+    /// once decoded, unless another background was chosen meanwhile.
+    func testACueImageShowsOnceDecodedUnlessAnotherWasChosen() throws {
+        for chosen in [nil, Background.color("#2B2B2B")] {
+            let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"))), image = try png("a.png")
+            state.fileQueue.suspend()
+            state.perform(.goToSlide(0))
+            XCTAssertEqual(state.shownLines, state.program.slides[0].slide.lines, "the words go live")
+            XCTAssertEqual(state.background, .none)
+            chosen.map { state.perform(.setBackground($0)) }
+            state.fileQueue.resume()
+            settle(state)
+            XCTAssertEqual(state.background, chosen ?? .image(image))
+        }
     }
 
     func testAManualBackgroundHoldsUntilTheNextCueAndSongsWithoutOneLeaveIt() {
@@ -139,6 +157,8 @@ import XCTest
         let state = running(SongBackgrounds(defaultBackground: media(.video, "Media/missing.mp4"), sections: ["c": media(.image, "Media/gone.png")]))
         state.perform(.setBackground(.color("#2B2B2B")))
         for slide in 0...3 { state.perform(.goToSlide(slide)) }
+        settle(state)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         XCTAssertEqual(state.background, .color("#2B2B2B"))
     }
 

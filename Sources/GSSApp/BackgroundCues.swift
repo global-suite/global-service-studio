@@ -35,12 +35,12 @@ extension Program {
 }
 
 extension Background {
-    /// The background a cue shows: a color, or an image or video of the library; nil when its file is missing or outside the library.
+    /// The background a cue shows: a color, or an image or video of the library, whose file is read off the main actor once chosen;
+    /// nil for a file outside the library.
     init?(cue: ThemeBackground, library: URL) {
         if cue.kind == .color, let hex = cue.color { self = .color(hex); return }
         guard cue.kind == .image || cue.kind == .video, let media = cue.media, media.hasLibraryRelativePath else { return nil }
         let url = library.appendingPathComponent(media.path)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         self = cue.kind == .image ? .image(url) : .video(url)
     }
 }

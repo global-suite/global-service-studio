@@ -42,6 +42,7 @@ import XCTest
         let state = state(), part = state.liveSlide.position(language: "en")
         XCTAssertEqual(onScreenText(state, language: "en"), "On screen: Lyrics · \(part) · no background (black behind the lyrics)")
         state.perform(.setBackground(.image(try png("Light.png"))))
+        settle(state)
         XCTAssertEqual(onScreenText(state, language: "en"), "On screen: Lyrics · \(part) · Background: Light (image)")
         state.perform(.clearSlide)
         XCTAssertEqual(onScreenText(state, language: "en"), "On screen: Background: Light (image) · no lyrics (cleared; Next shows them again)")
