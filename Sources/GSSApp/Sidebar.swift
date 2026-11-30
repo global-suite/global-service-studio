@@ -73,12 +73,13 @@ struct Sidebar: View {
         .help(Strings.text("Add to Service")).accessibilityLabel(Strings.text("Add to Service"))
     }
 
-    /// The service's title and date, and "Unsaved" in words while it has unsaved changes.
+    /// The service's title and date, "Unsaved" in words while it has unsaved changes, and a spinner while a service loads.
     private var serviceHeader: some View {
         HStack(spacing: 6) {
             Text(state.program.plan.title).lineLimit(1).truncationMode(.tail)
             if let date = ServiceDate.display(state.program.plan.date) { Text(date).foregroundColor(.secondary).lineLimit(1).layoutPriority(1) }
             if state.hasUnsavedServiceChanges { Text(Strings.text("Unsaved")).foregroundColor(.secondary).lineLimit(1).layoutPriority(1) }
+            if state.isServiceLoading { ProgressView().controlSize(.small).accessibilityLabel(Strings.text("Loading the service…")) }
             Spacer(minLength: 4)
             addMenu
         }

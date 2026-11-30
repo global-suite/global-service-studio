@@ -35,6 +35,7 @@ public enum AppCommand: Equatable, Sendable {
     /// Shows a plan item's slides in the Live grid without putting them on air; nil or the live item returns to it, an item without slides is ignored.
     case previewItem(Int?)
     /// Adds a song file of the library to the plan, after the live item or at the end; it never goes on air by itself.
+    /// The file is read off the main thread, so this and the other commands that read files finish after `perform` returns.
     case addToService(URL, position: ServicePosition)
     /// Adds a presentation file of the library to the plan as a presentation item, like `addToService`; it never goes on air by itself.
     case addPresentationToService(URL, position: ServicePosition)
@@ -83,7 +84,9 @@ public enum AppCommand: Equatable, Sendable {
     case newService
     /// Starts a service dated today with a template's items and a new id; the template file is not changed.
     case newServiceFromTemplate(URL)
-    /// Opens a service file with the songs the library holds; items whose song or arrangement is missing are reported in `alert`.
+    /// Opens a service file with the songs the library holds, read off the main thread while `isServiceLoading`; a newer service request, or going on air, clearing
+    /// or editing the plan first, drops it.
+    /// Items whose song or arrangement is missing are reported in `alert`.
     case openService(URL)
     /// Opens the most recently changed dated service of the library, else starts a new one; never creates the library.
     case openLaunchService
@@ -184,6 +187,12 @@ public typealias ScreenID = UInt32
 
     /// The library file the current song was opened from or saved to; nil for a song from elsewhere.
     @Published public private(set) var openSongFile: URL?
+    /// The serial queue song, presentation and service files are read on, off the main thread (ADR 0012, rule 3); results come back in request order.
+    let fileQueue = DispatchQueue(label: "GSS files")
+    /// Whether a service is being read and resolved off the main thread.
+    @Published public private(set) var isServiceLoading = false
+    /// Count song and service requests, so a read that finishes after a newer request is dropped.
+    private var songLoads = 0, serviceLoads = 0
 
     /// The file the service was opened from or saved to; nil for a service never saved.
     @Published public private(set) var serviceFile: URL?
@@ -257,6 +266,7 @@ public typealias ScreenID = UInt32
     /// The audience output shows only with a display chosen, and clearing the display hides it.
     public func perform(_ command: AppCommand) {
         if fullScreenVideo != nil || pendingFullScreen != nil, endsFullScreenVideo(command) { stopFullScreen() }
+        if isServiceLoading, dropsServiceLoad(command) { (serviceLoads, isServiceLoading) = (serviceLoads + 1, false) }
         switch command {
         case .setMode(let mode): if mode != self.mode { self.mode = mode }
         case .nextSlide: goToSlide(programIndex + 1)
@@ -291,6 +301,7 @@ public typealias ScreenID = UInt32
             settings?.keyColor = color.hex
             if color.hex != keyColor { keyColor = color.hex }
         case .loadSong(let song):
+            songLoads += 1
             load(song)
             if self.song == song { openSongFile = nil }
         case .openPlan(let plan, let songs, let presentations):
@@ -302,19 +313,14 @@ public typealias ScreenID = UInt32
         case .previewItem(let item):
             guard let item, item != liveItem else { if previewItem != nil { previewItem = nil }; return }
             if !program.range(of: item).isEmpty, item != previewItem { previewItem = item }
-        case .addToService(let url, let position):
-            do {
-                let song = try Song.decode(from: Data(contentsOf: url))
-                add(PlanItem(id: UUID().uuidString.lowercased(), kind: .song, title: song.title, song: song.id), position, songs: [song.id: song])
-            } catch {
-                alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
-            }
+        case .addToService(let url, let position): addToService(url, position: position)
         case .addPresentationToService(let url, let position):
-            do {
-                let deck = try Presentation.decode(from: Data(contentsOf: url))
-                add(PlanItem(id: UUID().uuidString.lowercased(), kind: .presentation, title: deck.title, presentation: deck.id), position, presentations: [deck.id: deck])
-            } catch {
-                alert = AppAlert(title: Strings.text("The presentation could not be opened."), message: Strings.text("This file could not be read."))
+            readFiles({ try Presentation.decode(from: Data(contentsOf: url)) }) { [weak self] read in
+                guard let self else { return }
+                guard let deck = try? read.get() else {
+                    return self.alert = AppAlert(title: Strings.text("The presentation could not be opened."), message: Strings.text("This file could not be read."))
+                }
+                self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .presentation, title: deck.title, presentation: deck.id), position, presentations: [deck.id: deck])
             }
         case .moveArrangementItem(let from, let to):
             editOrder { order in
@@ -350,15 +356,25 @@ public typealias ScreenID = UInt32
                 showLibrary(problems: true)
             }
         case .openMostRecentSong:
-            guard Library.exists(at: libraryFolder) else { return }
-            library("The library folder could not be opened.") { try Library.open(libraryFolder).songs().mostRecent.map { open($0.song, from: $0.url) } }
+            songLoads += 1
+            let load = songLoads, folder = libraryFolder
+            readFiles({ Library.exists(at: folder) ? try Library.open(folder).songs().mostRecent : nil }) { [weak self] read in
+                guard let self, load == self.songLoads else { return }
+                self.library("The library folder could not be opened.") { try read.get().map { self.open($0.song, from: $0.url) } }
+            }
         case .openLibraryIndex: openLibraryIndex()
         case .setLibrarySearch(let text):
             librarySearch = text
             showLibrary()
         case .openLibrarySong(let url):
-            do { open(try Song.decode(from: Data(contentsOf: url)), from: url) } catch {
-                alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
+            songLoads += 1
+            let load = songLoads
+            readFiles({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
+                guard let self, load == self.songLoads else { return }
+                guard let song = try? read.get() else {
+                    return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
+                }
+                self.open(song, from: url)
             }
         case .setBackground(let background): setBackground(background)
         case .clearBackground: setBackground(.none)
@@ -380,19 +396,24 @@ public typealias ScreenID = UInt32
     /// The service commands: new, from a template, open, save, its title and date, and the edits of its items.
     private func performService(_ command: AppCommand) {
         switch command {
-        case .newService: startService(Plan(title: Strings.text("Service"), date: ServiceDate.today, items: []), file: nil)
+        case .newService:
+            let plan = Plan(title: Strings.text("Service"), date: ServiceDate.today, items: [])
+            loadService { (plan, nil) }
         case .newServiceFromTemplate(let url):
-            readService(url) { template in
-                var plan = template
-                (plan.id, plan.date, plan.externalIds) = (UUID(), ServiceDate.today, nil)
-                startService(plan, file: nil)
-                hasUnsavedServiceChanges = true
+            let today = ServiceDate.today
+            loadService(unsaved: true) {
+                var plan = try Plan.decode(from: Data(contentsOf: url))
+                (plan.id, plan.date, plan.externalIds) = (UUID(), today, nil)
+                return (plan, nil)
             }
-        case .openService(let url): readService(url) { startService($0, file: url) }
+        case .openService(let url): loadService { (try Plan.decode(from: Data(contentsOf: url)), url) }
         case .openLaunchService:
-            let plans = Library.exists(at: libraryFolder) ? (try? Library.open(libraryFolder).plans().plans) ?? [] : []
-            let latest = plans.filter { !$0.plan.isTemplate }.max { $0.modified < $1.modified }
-            if let latest { startService(latest.plan, file: latest.url) } else { performService(.newService) }
+            let folder = libraryFolder, fresh = Plan(title: Strings.text("Service"), date: ServiceDate.today, items: [])
+            loadService {
+                let plans = Library.exists(at: folder) ? (try? Library.open(folder).plans().plans) ?? [] : []
+                let latest = plans.filter { !$0.plan.isTemplate }.max { $0.modified < $1.modified }
+                return latest.map { ($0.plan, $0.url) } ?? (fresh, nil)
+            }
         case .saveService:
             library("The service could not be saved.") {
                 serviceFile = try Library.open(libraryFolder).save(program.plan)
@@ -461,19 +482,49 @@ public typealias ScreenID = UInt32
         syncLiveIndex()
     }
 
-    /// Reads a plan file and passes it on; a file that cannot be read is reported in `alert`.
-    private func readService(_ url: URL, _ use: (Plan) -> Void) {
-        do { use(try Plan.decode(from: Data(contentsOf: url))) } catch {
-            alert = AppAlert(title: Strings.text("The service could not be opened."), message: Strings.text("This file is not a valid service file."))
+    /// Whether a command puts something on air, clears, or edits the plan: a service still loading is then dropped, as a newer request
+    /// would drop it, so it never takes what is on air off the screens or overwrites the edit later. Adds are read after the load, so they wait for it.
+    /// Pausing or seeking a video and saving change nothing the load would undo, so they keep it.
+    private func dropsServiceLoad(_ command: AppCommand) -> Bool {
+        switch command {
+        case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .stopVideo,
+             .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem, .setPresentationScaling: return true
+        default: return false
+        }
+    }
+
+    /// Runs file work on `fileQueue`, off the main actor (ADR 0012, rule 3), and passes its result to `apply` on the main actor, in request order.
+    private func readFiles<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value, then apply: @escaping @MainActor @Sendable (Result<Value, any Error>) -> Void) {
+        fileQueue.async {
+            let result = Result { try work() }
+            DispatchQueue.main.async { apply(result) }
+        }
+    }
+
+    /// Reads a plan and its file with `read` and resolves it against the library, both off the main actor, then makes it the service;
+    /// `unsaved` marks it as new work. A plan that cannot be read is reported in `alert`, and a result older than the newest service request is dropped.
+    private func loadService(unsaved: Bool = false, _ read: @escaping @Sendable () throws -> (Plan, URL?)) {
+        serviceLoads += 1
+        let load = serviceLoads, folder = libraryFolder, index = index
+        isServiceLoading = true
+        readFiles({ () throws -> (Plan, URL?, Result<[ResolvedPlanItem], any Error>) in
+            let (plan, file) = try read()
+            return (plan, file, Result { Library.exists(at: folder) ? try Library.open(folder).resolve(plan, index: index).items : [] })
+        }) { [weak self] read in
+            guard let self, load == self.serviceLoads else { return }
+            self.isServiceLoading = false
+            guard let (plan, file, resolved) = try? read.get() else {
+                return self.alert = AppAlert(title: Strings.text("The service could not be opened."), message: Strings.text("This file is not a valid service file."))
+            }
+            self.startService(plan, file: file, resolved: resolved)
+            if unsaved { self.hasUnsavedServiceChanges = true }
         }
     }
 
     /// Makes a plan the service with the songs and presentations the library holds, nothing on air, and reports each item whose song, arrangement or presentation is missing.
-    private func startService(_ plan: Plan, file: URL?) {
+    private func startService(_ plan: Plan, file: URL?, resolved resolution: Result<[ResolvedPlanItem], any Error>) {
         var resolved: [ResolvedPlanItem] = []
-        if Library.exists(at: libraryFolder) {
-            library("The service could not be opened.") { resolved = try Library.open(libraryFolder).resolve(plan, index: index).items }
-        }
+        library("The service could not be opened.") { resolved = try resolution.get() }
         perform(.openPlan(plan, songs: resolved.compactMap { $0.song?.song }, presentations: resolved.compactMap { $0.presentation?.presentation }))
         (serviceFile, hasUnsavedServiceChanges) = (file, false)
         let lines = resolved.filter { $0.problem != nil }.map { item in
@@ -487,6 +538,22 @@ public typealias ScreenID = UInt32
     private func planChanged(_ plan: Plan, songs: [UUID: Song]? = nil, presentations: [UUID: Presentation]? = nil) {
         rebuildProgram(plan: plan, songs: songs, presentations: presentations)
         if !hasUnsavedServiceChanges { hasUnsavedServiceChanges = true }
+    }
+
+    /// Reads a song file off the main actor and adds it like `add`, then, given `after` and `.end`, moves it from the end to just after the plan item
+    /// with that id, or leaves it at the end when that item is gone; a file that cannot be read is reported in `alert`.
+    func addToService(_ url: URL, position: ServicePosition, after: String? = nil) {
+        readFiles({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
+            guard let self else { return }
+            guard let song = try? read.get() else {
+                return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
+            }
+            let count = self.program.plan.items.count
+            self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .song, title: song.title, song: song.id), position, songs: [song.id: song])
+            guard let after, position == .end, self.program.plan.items.count == count + 1, let item = self.program.plan.items.firstIndex(where: { $0.id == after }) else { return }
+            // Not through `perform`: this move is part of the add, so it never drops a service load asked for after it.
+            self.performService(.movePlanItem(from: count, to: item + 1))
+        }
     }
 
     /// Adds a song or presentation item to the plan after the live item (first when nothing is on air) or at the end, keeping the live slide and the preview.

@@ -605,12 +605,14 @@ import XCTest
         state.perform(.chooseLibraryFolder(folder.appendingPathComponent("Missing")))
         try FileManager.default.removeItem(at: folder)
         state.perform(.openMostRecentSong)
+        settle(state)
         XCTAssertEqual(state.song, sample)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "opening does not create the library")
         let song = try PlainTextSongImporter.song(from: "Invented words", fallbackTitle: "Placeholder")
         try Library.open(folder).save(song)
         state.perform(.chooseLibraryFolder(folder))
         state.perform(.openMostRecentSong)
+        settle(state)
         XCTAssertEqual(state.song, song)
     }
 
@@ -763,9 +765,11 @@ import XCTest
         XCTAssertNil(state.openSongFile, "the sample song is not in the library")
         let row = try XCTUnwrap(state.librarySongs.first)
         state.perform(.openLibrarySong(row.url))
+        settle(state)
         XCTAssertEqual(state.song, song)
         XCTAssertEqual(state.openSongFile, row.url)
         state.perform(.openLibrarySong(folder.appendingPathComponent("Songs/missing.song.json")))
+        settle(state)
         XCTAssertEqual(state.song, song)
         XCTAssertEqual(state.alert?.title, Strings.text("The song could not be opened."))
     }
@@ -805,6 +809,7 @@ import XCTest
         XCTAssertEqual(Strings.problemsTitle(3, language: "es"), "Problemas (3)")
         let copy = library.songsFolder.appendingPathComponent("copy.song.json")
         state.perform(.openLibrarySong(copy))
+        settle(state)
         XCTAssertEqual(state.openSongFile, copy, "the clicked file is selected, not the first file with its id")
     }
 

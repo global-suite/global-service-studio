@@ -66,7 +66,15 @@ struct LiveMeasurementOptions: Equatable {
         perform("setMode(live)", .setMode(.live))
         var outputs: [String] = []
         for round in 1...options.rounds {
+            let asked = DispatchTime.now().uptimeNanoseconds
             perform("openLaunchService", .openLaunchService)
+            while state.isServiceLoading {
+                guard !Task.isCancelled else { return watchdog.stop() }
+                guard DispatchTime.now().uptimeNanoseconds - asked < 120_000_000_000 else { Self.fail("the most recent service did not load within 120 seconds") }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            // The sample runs until the service is loaded, as it did when the service was read on the main thread, so it compares with that baseline.
+            samples[samples.count - 1] = ActionSample(action: "openLaunchService", ms: Double(DispatchTime.now().uptimeNanoseconds - asked) / 1e6)
             guard !state.program.slides.isEmpty else { Self.fail("the most recent service has no slides") }
             await pause()
             if round == 1 { outputs = await showOutputs() }

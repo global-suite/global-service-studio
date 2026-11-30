@@ -22,6 +22,7 @@ import XCTest
     func testNewServiceIsEmptyDatedTodayAndSaved() throws {
         let (state, library) = try stateWithLibrary()
         state.perform(.newService)
+        settle(state)
         XCTAssertEqual(state.program.plan.title, Strings.text("Service"))
         XCTAssertEqual(state.program.plan.date, ServiceDate.string(from: Date()))
         XCTAssertEqual(state.program.plan.items, [])
@@ -35,6 +36,7 @@ import XCTest
         let songURL = try library.save(hymn)
         state.perform(.newService)
         state.perform(.addToService(songURL, position: .end))
+        settle(state)
         XCTAssertTrue(state.hasUnsavedServiceChanges)
         state.perform(.saveService)
         XCTAssertFalse(state.hasUnsavedServiceChanges)
@@ -47,6 +49,7 @@ import XCTest
         let plan = state.program.plan
         state.perform(.newService)
         state.perform(.openService(file))
+        settle(state)
         XCTAssertEqual(state.program.plan, plan)
         XCTAssertEqual(state.program.plan.date, "2026-12-24")
         XCTAssertEqual(state.program.slides.map(\.slide.lines), [["Invented line"]])
@@ -61,6 +64,7 @@ import XCTest
         let url = try library.save(template)
         let bytes = try Data(contentsOf: url)
         state.perform(.newServiceFromTemplate(url))
+        settle(state)
         let plan = state.program.plan
         XCTAssertNotEqual(plan.id, template.id)
         XCTAssertEqual(plan.date, ServiceDate.string(from: Date()))
@@ -79,11 +83,13 @@ import XCTest
         let plan = Plan(title: "Invented", date: "2026-11-15", items: [PlanItem(id: "a", kind: .song, title: "Lost Song", song: UUID()),
                                                                        PlanItem(id: "b", kind: .song, song: hymn.id)])
         state.perform(.openService(try library.save(plan)))
+        settle(state)
         XCTAssertEqual(state.program.plan, plan)
         XCTAssertEqual(state.program.slides.map(\.item), [1])
         XCTAssertEqual(state.alert?.title, Strings.text("Some items of the service could not be found."))
         XCTAssertEqual(state.alert?.message, String(format: Strings.text("“%@” is not in the library."), "Lost Song"))
         state.perform(.openService(library.plansFolder.appendingPathComponent("missing.plan.json")))
+        settle(state)
         XCTAssertEqual(state.alert?.title, Strings.text("The service could not be opened."))
         XCTAssertEqual(state.program.plan, plan)
     }
@@ -95,9 +101,11 @@ import XCTest
         _ = try saved(latest, in: library, modified: Date(timeIntervalSince1970: 2_000))
         _ = try saved(Plan(title: "Template", items: []), in: library, modified: Date(timeIntervalSince1970: 3_000))
         state.perform(.openLaunchService)
+        settle(state)
         XCTAssertEqual(state.program.plan, latest)
         let (empty, emptyLibrary) = try stateWithLibrary()
         empty.perform(.openLaunchService)
+        settle(empty)
         XCTAssertEqual(empty.program.plan.date, ServiceDate.string(from: Date()))
         XCTAssertEqual(try emptyLibrary.plans().plans.count, 0)
     }
