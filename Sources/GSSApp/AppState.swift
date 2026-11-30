@@ -209,6 +209,16 @@ public typealias ScreenID = UInt32
     private(set) var backgroundVideo: BackgroundVideo?
     /// The order of the background choices whose file is decoded or checked off the main actor.
     private let backgroundChoices = Choices()
+    /// The decoded cue images of the live item and the next one, by file (S1d): each is decoded ahead on `fileQueue` as its own job and kept
+    /// while it is in that window, so a cue going live usually only reads memory (ADR 0012, rule 4). Memory: the decoded image cues of two items,
+    /// each up to about 33 MB (a 4K 16:9 image, see `BackgroundImageLoader.maxPixelSize`). A file replaced on disk at the same path can show
+    /// the image decoded before until it leaves the window.
+    private var cueImages: [URL: CGImage] = [:]
+    /// The files of that window, and those of its cue images that failed or were missing, which decoding ahead skips until the library folder
+    /// changes or media is imported; going live with their cue still tries them again.
+    private var cueWindow: Set<URL> = [], failedCueImages: Set<URL> = []
+    /// The images being decoded, with what waits for each, so a file is never decoded twice at once.
+    private var decodingImages: [URL: [(CGImage?) -> Void]] = [:]
 
     /// The images and videos of the library's Media folder, loaded when Live opens and after an import.
     @Published public private(set) var mediaFiles: [MediaFile] = []
@@ -348,6 +358,7 @@ public typealias ScreenID = UInt32
                 settings?.libraryFolder = folder
                 libraryFolder = folder
                 openLibraryIndex()
+                retryCueImages()
             }
         case .saveSong:
             library("The song could not be saved.") {
@@ -585,15 +596,17 @@ public typealias ScreenID = UInt32
         if program.songs[song.id] != nil { rebuildProgram(songs: program.songs.merging([song.id: song]) { $1 }) }
     }
 
-    /// Points `liveIndex` at the live slide within the prepared song when the live item shows exactly its slides, else -1.
+    /// Points `liveIndex` at the live slide within the prepared song when the live item shows exactly its slides, else -1, and moves the window
+    /// of cue images; every change of the program or of the live item goes through here.
     private func syncLiveIndex() {
         let range = liveItem.map { program.range(of: $0) } ?? 0..<0
         let index = !range.isEmpty && program.slides[range].map(\.slide) == slides ? programIndex - range.lowerBound : -1
         if index != liveIndex { liveIndex = index }
+        prepareCueImages()
     }
 
     /// Validates a background and publishes it; invalid ones change nothing. An image is decoded, and a video checked, off the main actor
-    /// (ADR 0012, rule 3); each applies in the order of `Choices`, so the last valid choice wins.
+    /// (ADR 0012, rule 3), unless it is a cue image decoded ahead; each applies in the order of `Choices`, so the last valid choice wins.
     /// A video prepares once checked and is published once ready, in the same order: a newer choice still checked holds it, one applied drops it.
     private func setBackground(_ new: Background) {
         let choice = backgroundChoices.make()
@@ -602,9 +615,8 @@ public typealias ScreenID = UInt32
         case .color(let hex): if let color = KeyColor(hex: hex) { apply(choice, .color(color.hex), image: nil) } else { backgroundChoices.fail(choice) }
         case .image(let url):
             guard new != background else { return apply(choice, new, image: backgroundImage) }
-            readFiles({ BackgroundImageLoader.image(at: url) }) { [weak self] read in
-                if case .success(let image?) = read { self?.apply(choice, new, image: image) } else { self?.backgroundChoices.fail(choice) }
-            }
+            if let image = cueImages[url] { return apply(choice, new, image: image) }
+            decodeImage(url) { [weak self] image in if let image { self?.apply(choice, new, image: image) } else { self?.backgroundChoices.fail(choice) } }
         case .video(let url):
             guard new != background else { return apply(choice, new, image: nil) }
             Task { [weak self] in
@@ -659,6 +671,35 @@ public typealias ScreenID = UInt32
         guard fullScreenPlayer == nil, !fullScreenChoices.isChecking, let current = cuePosition,
               let cue = backgroundCue(previous: previous, current: current), let background = Background(cue: cue, library: libraryFolder) else { return }
         setBackground(background)
+    }
+
+    /// Moves the window of cue images to the live item and the next one (S1d): releases the images that left it and decodes, one job each,
+    /// those in it that are not decoded, being decoded or failed.
+    private func prepareCueImages() {
+        let files = program.cueImageFiles(of: [liveItem, nextItem].compactMap { $0 }, library: libraryFolder)
+        cueWindow = Set(files)
+        if cueImages.keys.contains(where: { !cueWindow.contains($0) }) { cueImages = cueImages.filter { cueWindow.contains($0.key) } }
+        failedCueImages.formIntersection(cueWindow)
+        for url in files where cueImages[url] == nil && !failedCueImages.contains(url) { decodeImage(url) }
+    }
+
+    /// Decodes an image on `fileQueue`, or joins the decode of it already running, and passes it to `then`, nil when it cannot be read;
+    /// an image of the window is kept, or marked failed.
+    private func decodeImage(_ url: URL, then: @escaping (CGImage?) -> Void = { _ in }) {
+        guard decodingImages[url] == nil else { decodingImages[url]?.append(then); return }
+        decodingImages[url] = [then]
+        readFiles({ BackgroundImageLoader.image(at: url) }) { [weak self] read in
+            guard let self, let waiting = self.decodingImages.removeValue(forKey: url) else { return }
+            let image = try? read.get()
+            if self.cueWindow.contains(url) { if let image { self.cueImages[url] = image } else { self.failedCueImages.insert(url) } }
+            waiting.forEach { $0(image) }
+        }
+    }
+
+    /// Decodes ahead again the cue images that failed, once the library folder changed or media was imported.
+    private func retryCueImages() {
+        failedCueImages = []
+        prepareCueImages()
     }
 
     /// Whether a command ends the full-screen video: Clear All, Clear Background, and a move to another slide.
@@ -754,6 +795,7 @@ public typealias ScreenID = UInt32
                 guard let self else { return }
                 self.isImportingMedia = false
                 self.showMedia(listed, load: load)
+                self.retryCueImages()
                 guard !refused.isEmpty else { return }
                 self.alert = AppAlert(title: Strings.text("Some files could not be added."),
                                       message: String(format: Strings.text("These files are not images or videos, or could not be read:\n%@"), refused.joined(separator: "\n")))
@@ -778,6 +820,7 @@ public typealias ScreenID = UInt32
                 let media = try Library.open(libraryFolder).importMedia(file)
                 let isVideo = UTType(filenameExtension: (media.path as NSString).pathExtension)?.conforms(to: .movie) == true
                 value = ThemeBackground(kind: isVideo ? .video : .image, media: media)
+                retryCueImages()
             } catch {
                 alert = AppAlert(title: Strings.text("Some files could not be added."),
                                  message: String(format: Strings.text("These files are not images or videos, or could not be read:\n%@"), file.lastPathComponent))

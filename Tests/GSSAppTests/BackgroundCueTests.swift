@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import GSSCore
+import GSSLibrary
 import ImageIO
 import XCTest
 @testable import GSSApp
@@ -36,15 +37,18 @@ import XCTest
         item.sequence = sequence
         let plan = Plan(title: "Invented", items: [item, PlanItem(id: "talk", kind: .item, title: "Talk"), PlanItem(id: "evening", kind: .song, song: evening.id)])
         state.perform(.openPlan(plan, songs: [morning, evening]))
+        // The images of the first item are decoded ahead; waiting for that keeps it from racing a file the test writes next.
+        settle(state)
         return state
     }
 
-    /// A 4 × 2 PNG in the library's Media folder.
-    private func png(_ name: String) throws -> URL {
-        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 2, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+    /// A `width` × 2 PNG in the Media folder of a library, the test's by default, which is created first.
+    private func png(_ name: String, width: Int = 4, library: URL? = nil) throws -> URL {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: 2, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.fill(CGRect(x: 0, y: 0, width: 4, height: 2))
-        let url = folder.appendingPathComponent("Media/\(name)")
+        context.fill(CGRect(x: 0, y: 0, width: width, height: 2))
+        let library = library ?? folder, url = library.appendingPathComponent("Media/\(name)")
+        _ = try Library.open(library)
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
@@ -132,6 +136,8 @@ import XCTest
             state.fileQueue.resume()
             settle(state)
             XCTAssertEqual(state.background, chosen ?? .image(image))
+            // Missing again when the next plan opens, so it is not decoded ahead.
+            try FileManager.default.removeItem(at: image)
         }
     }
 
@@ -149,6 +155,103 @@ import XCTest
         subscription.cancel()
         XCTAssertEqual(state.background, .image(b))
         XCTAssertFalse(published.contains(.image(a)), "the first cue's image never shows over the chorus")
+    }
+
+    /// A temporary folder outside the test's library, removed after the test.
+    private func otherFolder() throws -> URL {
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("GSSBackgroundCueTests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: other) }
+        return other
+    }
+
+    /// Goes to a slide with the file queue suspended, so a cue can only apply an image already decoded.
+    private func goWithoutFileWork(_ state: AppState, to slide: Int) {
+        state.fileQueue.suspend()
+        state.perform(.goToSlide(slide))
+        state.fileQueue.resume()
+    }
+
+    /// S1d: the next item's cue image is decoded ahead, so going live applies it at once, with the file queue busy.
+    func testGoingLiveWithAPrefetchedCueImageAppliesItAtOnce() throws {
+        let image = try png("a.png"), state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png")))
+        goWithoutFileWork(state, to: 0)
+        XCTAssertEqual(state.shownLines, state.program.slides[0].slide.lines)
+        XCTAssertEqual(state.background, .image(image))
+        XCTAssertNotNil(state.backgroundImage)
+    }
+
+    /// S1d: only the live and next items' images are decoded ahead; a third item's waits until it is next, and one that leaves the window is released.
+    func testOnlyTheLiveAndNextItemsImagesAreDecodedAhead() throws {
+        let state = AppState(), names = ["a", "b", "c"]
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let images = try names.map { try png("\($0).png") }
+        let songs = names.map { song("Song \($0) Invented", SongBackgrounds(defaultBackground: media(.image, "Media/\($0).png"))) }
+        state.perform(.openPlan(Plan(title: "Invented", items: zip(names, songs).map { PlanItem(id: $0, kind: .song, song: $1.id) }), songs: songs))
+        let first = (0..<3).map { state.program.range(of: $0).lowerBound }
+        state.perform(.goToSlide(first[0]))
+        settle(state)
+        for image in images { try FileManager.default.removeItem(at: image) }
+        state.fileQueue.suspend()
+        state.perform(.goToSlide(first[1]))
+        XCTAssertEqual(state.background, .image(images[1]), "the next item's image was decoded ahead")
+        state.perform(.goToSlide(first[2]))
+        XCTAssertEqual(state.background, .image(images[1]), "the third item's image was not decoded before it was next")
+        state.perform(.goToSlide(first[0]))
+        XCTAssertEqual(state.background, .image(images[1]), "the first item's image was released when it left the window")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.background, .image(images[1]), "a file still missing shows nothing")
+    }
+
+    /// S1d: a file is decoded once, however often the window moves while it decodes; a cue going live then joins that decode.
+    func testAnImageIsNeverDecodedTwice() throws {
+        let state = AppState(), morning = song("Morning Invented", SongBackgrounds(defaultBackground: media(.image, "Media/a.png")))
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let image = try png("a.png"), larger = try Data(contentsOf: png("larger.png", width: 8))
+        state.fileQueue.suspend()
+        state.perform(.openPlan(Plan(title: "Invented", items: [PlanItem(id: "morning", kind: .song, song: morning.id)]), songs: [morning]))
+        // Any decode of a.png asked for after this reads the larger image.
+        state.fileQueue.async { try? larger.write(to: image) }
+        state.perform(.setServiceInfo(title: "Invented Again", date: "2026-01-04"))
+        state.perform(.goToSlide(0))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.backgroundImage?.width, 4, "going live joined the decode started when the plan opened")
+        state.perform(.clearBackground)
+        state.fileQueue.suspend()
+        state.perform(.setBackground(.image(image)))
+        state.fileQueue.resume()
+        XCTAssertEqual(state.backgroundImage?.width, 4, "the window moving again never decoded the file again")
+    }
+
+    /// S1d: choosing another library folder decodes ahead the cue images it holds.
+    func testChoosingAnotherLibraryFolderDecodesItsCueImagesAhead() throws {
+        let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png")))
+        let other = try otherFolder(), image = try png("a.png", library: other)
+        state.perform(.chooseLibraryFolder(other))
+        settle(state)
+        goWithoutFileWork(state, to: 0)
+        XCTAssertEqual(state.background, .image(image))
+    }
+
+    /// S1d: a cue whose file was missing has its image decoded ahead once the file is imported, by Media or by the song background picker.
+    func testAnImportedFileIsDecodedAheadForACueThatMissedIt() throws {
+        for picker in [false, true] {
+            let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"))), file = try png("a.png", library: try otherFolder())
+            if picker {
+                state.perform(.loadSong(try XCTUnwrap(state.program.songs.values.first { $0.title == "Morning Invented" })))
+                state.perform(.setSongBackground(section: nil, file: file))
+            } else {
+                state.perform(.importMedia([file]))
+                waitFor(false, state.$isImportingMedia)
+            }
+            settle(state)
+            goWithoutFileWork(state, to: 0)
+            XCTAssertEqual(state.background, .image(folder.appendingPathComponent("Media/a.png")), picker ? "picker" : "import")
+            try FileManager.default.removeItem(at: folder.appendingPathComponent("Media/a.png"))
+        }
     }
 
     /// A cue never fires while a full-screen video's file is still checked, as while it prepares or plays; once the video that won over a
