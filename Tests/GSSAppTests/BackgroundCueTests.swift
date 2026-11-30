@@ -226,9 +226,9 @@ import XCTest
         XCTAssertEqual(state.backgroundImage?.width, 4, "the window moving again never decoded the file again")
     }
 
-    /// S1d: a decode ahead whose item left the window before its turn is skipped, so it never delays the live cue's image; an operator's choice
-    /// that joined it is still decoded.
-    func testADecodeAheadWhoseItemLeftTheWindowIsSkipped() throws {
+    /// S1d: a decode ahead whose item left the window keeps its turn once an operator's choice joined it, so that image applies before the new
+    /// window's decodes and is never queued behind them.
+    func testADecodeAheadAChoiceJoinedKeepsItsTurn() throws {
         let state = AppState(), names = ["a", "b", "c", "d"]
         state.perform(.chooseLibraryFolder(folder))
         settle(state)
@@ -238,14 +238,54 @@ import XCTest
         state.perform(.openPlan(Plan(title: "Invented", items: zip(names, songs).map { PlanItem(id: $0, kind: .song, song: $1.id) }), songs: songs))
         state.perform(.goToSlide(state.program.range(of: 0).lowerBound))
         state.perform(.goToSlide(state.program.range(of: 2).lowerBound))
-        // A decode of a.png that runs after this reads the larger image.
+        // A decode of a.png that runs after the new window's (c.png, d.png) reads the larger image.
         state.fileQueue.async { try? larger.write(to: images[0]) }
         state.perform(.setBackground(.image(images[0])))
         state.fileQueue.resume()
         settle(state)
         settle(state)
         XCTAssertEqual(state.background, .image(images[0]))
-        XCTAssertEqual(state.backgroundImage?.width, 8, "a.png was not decoded ahead once its item left the window, only for the choice")
+        XCTAssertEqual(state.backgroundImage?.width, 4, "the choice joined a.png's decode at its turn, before the new window's")
+    }
+
+    /// S1d: a decode ahead skipped because its item left the window is decoded again when the item comes back before the skip is known.
+    func testASkippedDecodeAheadWhoseFileCameBackIsDecodedAgain() throws {
+        let state = AppState(), morning = song("Morning Invented", SongBackgrounds(defaultBackground: media(.image, "Media/a.png")))
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let image = try png("a.png"), talk = { PlanItem(id: $0, kind: .item, title: "Talk \($0)") }
+        state.perform(.openPlan(Plan(title: "Invented", items: [talk("p"), PlanItem(id: "morning", kind: .song, song: morning.id), talk("q"), talk("r")]), songs: [morning]))
+        state.fileQueue.suspend()
+        state.perform(.goToSlide(0))
+        state.perform(.goToSlide(state.program.range(of: 2).lowerBound))
+        state.fileQueue.resume()
+        state.fileQueue.sync {}
+        state.perform(.goToSlide(0))
+        settle(state)
+        settle(state)
+        goWithoutFileWork(state, to: state.program.range(of: 1).lowerBound)
+        XCTAssertEqual(state.background, .image(image), "a.png was decoded ahead again once its item was next again")
+    }
+
+    /// S1d: going to a part with its own background on an item not decoded ahead queues that part's image before the song's default.
+    func testGoingToAPartQueuesItsImageFirst() throws {
+        let state = AppState()
+        let morning = song("Morning Invented", SongBackgrounds(defaultBackground: media(.image, "Media/a.png"), sections: ["c": media(.image, "Media/c.png")]))
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let chorus = try png("c.png")
+        _ = try png("a.png")
+        state.perform(.openPlan(Plan(title: "Invented", items: [PlanItem(id: "p", kind: .item, title: "Talk"), PlanItem(id: "morning", kind: .song, song: morning.id)]),
+                                songs: [morning]))
+        var cachedWhenShown: [String] = []
+        let subscription = state.$background.sink { if $0 == .image(chorus) { cachedWhenShown = state.cueImages.keys.map(\.lastPathComponent) } }
+        state.fileQueue.suspend()
+        state.perform(.goToSlide(try XCTUnwrap(state.program.slides.firstIndex { $0.item == 1 && $0.sectionID == "c" })))
+        state.fileQueue.resume()
+        settle(state)
+        subscription.cancel()
+        XCTAssertEqual(cachedWhenShown, ["c.png"], "the chorus image was decoded before the song's default")
+        XCTAssertEqual(Set(state.cueImages.keys.map(\.lastPathComponent)), ["a.png", "c.png"])
     }
 
     /// S1d: the live slide's cue image is decoded ahead first, then the rest of the live item's, then the next item's, each once.

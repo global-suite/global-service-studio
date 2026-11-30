@@ -214,13 +214,13 @@ public typealias ScreenID = UInt32
     /// while it is in that window, so a cue going live usually only reads memory (ADR 0012, rule 4). Memory: up to about 33 MB per decoded
     /// image (4K 16:9, see `BackgroundImageLoader.maxPixelSize`), for every distinct cue image of the two items, so a song with a different
     /// background per part holds one per part. A file replaced on disk at the same path can show the image decoded before until it leaves the window.
-    private var cueImages: [URL: CGImage] = [:]
+    private(set) var cueImages: [URL: CGImage] = [:]
     /// The files of that window, and those of its cue images that failed or were missing, which decoding ahead skips until the library folder
     /// changes or media is imported; going live with their cue still tries them again.
     private var cueWindow: Set<URL> = [], failedCueImages: Set<URL> = []
     /// The images being decoded, with what waits for each, so a file is never decoded twice at once.
     private var decodingImages: [URL: [(CGImage?) -> Void]] = [:]
-    /// The window's files for the decodes ahead on `fileQueue`, which skip a file no longer in it.
+    /// The window's files, and those a cue or a choice joined the decode of, for the decodes ahead on `fileQueue`, which skip a file not in it.
     private let wantedCueImages = OSAllocatedUnfairLock(initialState: Set<URL>())
 
     /// The images and videos of the library's Media folder, loaded when Live opens and after an import.
@@ -682,7 +682,8 @@ public typealias ScreenID = UInt32
         let live = cuePosition.flatMap { $0.partBackground ?? $0.songBackground }
         let files = program.cueImageFiles(of: [liveItem, nextItem].compactMap { $0 }, first: live, library: libraryFolder), window = Set(files)
         cueWindow = window
-        wantedCueImages.withLock { $0 = window }
+        let wanted = window.union(decodingImages.filter { !$0.value.isEmpty }.keys)
+        wantedCueImages.withLock { $0 = wanted }
         if cueImages.keys.contains(where: { !cueWindow.contains($0) }) { cueImages = cueImages.filter { cueWindow.contains($0.key) } }
         failedCueImages.formIntersection(cueWindow)
         for url in files where cueImages[url] == nil && !failedCueImages.contains(url) { decodeImage(url) }
@@ -690,9 +691,13 @@ public typealias ScreenID = UInt32
 
     /// Decodes an image on `fileQueue`, or joins the decode of it already running, and passes it to `then`, nil when it cannot be read;
     /// an image of the window is kept, or marked failed. A decode ahead, without `then`, is skipped when its file left the window before its
-    /// turn, so it never delays the live cue's; what joined it, or the window that took it back, decodes it again.
+    /// turn and nothing joined it, so a stale one never delays the live cue's; a caller that joins it keeps it at its turn. A caller that joins
+    /// after the skip, or the window that took the file back, decodes it again.
     private func decodeImage(_ url: URL, then: ((CGImage?) -> Void)? = nil) {
-        guard decodingImages[url] == nil else { if let then { decodingImages[url]?.append(then) }; return }
+        guard decodingImages[url] == nil else {
+            if let then { decodingImages[url]?.append(then); wantedCueImages.withLock { _ = $0.insert(url) } }
+            return
+        }
         decodingImages[url] = then.map { [$0] } ?? []
         let wanted = then == nil ? wantedCueImages : nil
         readFiles({ () -> (skipped: Bool, image: CGImage?) in
@@ -701,6 +706,7 @@ public typealias ScreenID = UInt32
         }) { [weak self] read in
             guard let self, let waiting = self.decodingImages.removeValue(forKey: url) else { return }
             let (skipped, image) = (try? read.get()) ?? (false, nil)
+            if !self.cueWindow.contains(url) { self.wantedCueImages.withLock { _ = $0.remove(url) } }
             if skipped {
                 if waiting.isEmpty, self.cueWindow.contains(url) { self.decodeImage(url) }
                 return waiting.forEach { self.decodeImage(url, then: $0) }
