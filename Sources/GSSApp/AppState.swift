@@ -209,9 +209,8 @@ public typealias ScreenID = UInt32
     private(set) var backgroundVideo: BackgroundVideo?
     /// A video background being prepared; it shows when ready unless another background is chosen first.
     private var pendingVideo: BackgroundVideo?
-    /// Numbers background choices: one whose file is decoded or checked off the main actor applies only if no newer choice applied first,
-    /// and an invalid one applies nothing, so an unplayable video never cancels a playable one.
-    private var backgroundChoices = 0, appliedBackgroundChoice = 0
+    /// The order of the background choices whose file is decoded or checked off the main actor.
+    private let backgroundChoices = Choices()
 
     /// The images and videos of the library's Media folder, loaded when Live opens and after an import.
     @Published public private(set) var mediaFiles: [MediaFile] = []
@@ -231,8 +230,8 @@ public typealias ScreenID = UInt32
     private(set) var fullScreenPlayer: FullScreenVideo?
     /// A full-screen video being prepared; it plays when ready unless stopped or replaced first.
     private var pendingFullScreen: FullScreenVideo?
-    /// Numbers full-screen choices like background ones; a stop applies them all, so a check that ends after it is dropped.
-    private var fullScreenChoices = 0, appliedFullScreenChoice = 0
+    /// The order of the full-screen choices; a stop by the operator drops them all, so a check that ends after it is dropped.
+    private let fullScreenChoices = Choices()
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index")) {
         (self.indexURL, self.indexQueue) = (indexURL, indexQueue)
@@ -598,49 +597,48 @@ public typealias ScreenID = UInt32
     }
 
     /// Validates a background and publishes it; invalid ones change nothing. An image is decoded, and a video checked, off the main actor
-    /// (ADR 0012, rule 3); each applies when ready unless a newer choice applied first.
+    /// (ADR 0012, rule 3); each applies in the order of `Choices`, so the last valid choice wins.
     /// A video is published once its player is ready; choosing another background first cancels it.
     private func setBackground(_ new: Background) {
-        backgroundChoices += 1
-        let choice = backgroundChoices
+        let choice = backgroundChoices.make()
         switch new {
         case .none: apply(choice, new, image: nil)
-        case .color(let hex): if let color = KeyColor(hex: hex) { apply(choice, .color(color.hex), image: nil) }
+        case .color(let hex): if let color = KeyColor(hex: hex) { apply(choice, .color(color.hex), image: nil) } else { backgroundChoices.fail(choice) }
         case .image(let url):
             guard new != background else { return apply(choice, new, image: backgroundImage) }
             readFiles({ BackgroundImageLoader.image(at: url) }) { [weak self] read in
-                if case .success(let image?) = read { self?.apply(choice, new, image: image) }
+                if case .success(let image?) = read { self?.apply(choice, new, image: image) } else { self?.backgroundChoices.fail(choice) }
             }
         case .video(let url):
             guard new != background else { return apply(choice, new, image: nil) }
-            // The video preparing chosen again is the newest choice, so an older one still checked never replaces it.
-            guard pendingVideo?.url != url else { _ = commit(choice); return }
             Task { [weak self] in
-                guard await BackgroundVideo.isPlayableVideo(at: url), let self, self.commit(choice), self.pendingVideo?.url != url else { return }
-                self.cancelPendingVideo()
-                let video = BackgroundVideo(url: url)
-                self.pendingVideo = video
-                video.prepare { [weak self, weak video] ready in
-                    guard let self, let video, self.pendingVideo === video else { return }
-                    self.pendingVideo = nil
-                    if ready { self.show(.video(url), image: nil, video: video) } else { video.stop() }
-                }
+                let playable = await BackgroundVideo.isPlayableVideo(at: url)
+                if playable { self?.backgroundChoices.succeed(choice) { [weak self] in self?.prepareVideo(url) } } else { self?.backgroundChoices.fail(choice) }
             }
         }
     }
 
-    /// Whether a valid background choice is newer than the last one applied; it then becomes the last one.
-    private func commit(_ choice: Int) -> Bool {
-        guard choice > appliedBackgroundChoice else { return false }
-        appliedBackgroundChoice = choice
-        return true
+    /// Applies a valid background choice in its order: it cancels a pending video and publishes the background if it changed.
+    private func apply(_ choice: Int, _ new: Background, image: CGImage?) {
+        backgroundChoices.succeed(choice) { [weak self] in
+            guard let self else { return }
+            self.cancelPendingVideo()
+            if new != self.background { self.show(new, image: image, video: nil) }
+        }
     }
 
-    /// Applies a valid background choice unless a newer one applied first: it cancels a pending video and publishes the background if it changed.
-    private func apply(_ choice: Int, _ new: Background, image: CGImage?) {
-        guard commit(choice) else { return }
+    /// Prepares a chosen video and shows it once ready; the video on air or preparing, chosen again, is kept and never restarted.
+    private func prepareVideo(_ url: URL) {
+        if background == .video(url) { return cancelPendingVideo() }
+        guard pendingVideo?.url != url else { return }
         cancelPendingVideo()
-        if new != background { show(new, image: image, video: nil) }
+        let video = BackgroundVideo(url: url)
+        pendingVideo = video
+        video.prepare { [weak self, weak video] ready in
+            guard let self, let video, self.pendingVideo === video else { return }
+            self.pendingVideo = nil
+            if ready { self.show(.video(url), image: nil, video: video) } else { video.stop() }
+        }
     }
 
     private func cancelPendingVideo() {
@@ -672,9 +670,10 @@ public typealias ScreenID = UInt32
     var cuePosition: ProgramPosition? { program.cuePosition(at: programIndex) }
 
     /// Puts the song or part background on air when the program moved from `previous` into it, through `setBackground`,
-    /// which keeps the same media playing. An image shows once decoded off the main thread, a missing file shows nothing; no cue fires while a full-screen video plays.
+    /// which keeps the same media playing. An image shows once decoded off the main thread, a missing file shows nothing; no cue fires while
+    /// a full-screen video is checked, prepares or plays.
     private func applyBackgroundCue(from previous: ProgramPosition?) {
-        guard fullScreenPlayer == nil, pendingFullScreen == nil, let current = cuePosition,
+        guard fullScreenPlayer == nil, pendingFullScreen == nil, !fullScreenChoices.isChecking, let current = cuePosition,
               let cue = backgroundCue(previous: previous, current: current), let background = Background(cue: cue, library: libraryFolder) else { return }
         setBackground(background)
     }
@@ -693,31 +692,33 @@ public typealias ScreenID = UInt32
     /// Checks a video off the main actor, then prepares it and plays it in place of any other, with the background paused;
     /// a file that is not a playable video changes nothing.
     private func playFullScreen(_ url: URL) {
-        fullScreenChoices += 1
-        let choice = fullScreenChoices
-        // The video preparing chosen again is the newest choice, so an older one still checked never replaces it.
-        guard pendingFullScreen?.url != url else { appliedFullScreenChoice = choice; return }
+        let choice = fullScreenChoices.make()
         Task { [weak self] in
-            guard await BackgroundVideo.isPlayableVideo(at: url), let self, choice > self.appliedFullScreenChoice else { return }
-            self.appliedFullScreenChoice = choice
-            guard self.pendingFullScreen?.url != url else { return }
-            let video = FullScreenVideo(url: url, audioOutputDeviceUID: self.settings?.audioOutputDeviceUID)
-            self.pendingFullScreen?.stop()
-            self.pendingFullScreen = video
-            video.prepare { [weak self, weak video] ready in
-                guard let self, let video, self.pendingFullScreen === video else { return }
-                self.pendingFullScreen = nil
-                guard ready else { return video.stop() }
-                self.fullScreenPlayer?.stop()
-                self.fullScreenPlayer = video
-                self.backgroundVideo?.player.pause()
-                (self.videoClock.elapsed, self.videoClock.duration) = (0, video.duration)
-                video.onTime = { [weak self] in self?.videoClock.elapsed = $0 }
-                video.onEnd = { [weak self, weak video] in if let video, self?.fullScreenPlayer === video { self?.stopFullScreen() } }
-                video.start()
-                if self.isVideoPaused { self.isVideoPaused = false }
-                self.fullScreenVideo = url
-            }
+            let playable = await BackgroundVideo.isPlayableVideo(at: url)
+            if playable { self?.fullScreenChoices.succeed(choice) { [weak self] in self?.prepareFullScreen(url) } } else { self?.fullScreenChoices.fail(choice) }
+        }
+    }
+
+    /// Prepares a chosen full-screen video and plays it once ready; the video playing or preparing, chosen again, is kept and never restarted.
+    private func prepareFullScreen(_ url: URL) {
+        guard fullScreenPlayer?.url != url else { pendingFullScreen?.stop(); pendingFullScreen = nil; return }
+        guard pendingFullScreen?.url != url else { return }
+        let video = FullScreenVideo(url: url, audioOutputDeviceUID: settings?.audioOutputDeviceUID)
+        pendingFullScreen?.stop()
+        pendingFullScreen = video
+        video.prepare { [weak self, weak video] ready in
+            guard let self, let video, self.pendingFullScreen === video else { return }
+            self.pendingFullScreen = nil
+            guard ready else { return video.stop() }
+            self.fullScreenPlayer?.stop()
+            self.fullScreenPlayer = video
+            self.backgroundVideo?.player.pause()
+            (self.videoClock.elapsed, self.videoClock.duration) = (0, video.duration)
+            video.onTime = { [weak self] in self?.videoClock.elapsed = $0 }
+            video.onEnd = { [weak self, weak video] in if let video, self?.fullScreenPlayer === video { self?.endFullScreen() } }
+            video.start()
+            if self.isVideoPaused { self.isVideoPaused = false }
+            self.fullScreenVideo = url
         }
     }
 
@@ -727,11 +728,16 @@ public typealias ScreenID = UInt32
         videoClock.elapsed = min(max(seconds, 0), video.duration)
     }
 
-    /// Stops and releases the full-screen video, or one being prepared; the background resumes and the lyrics show unless cleared.
+    /// Stops and releases the full-screen video, one being prepared, and every choice still checked, as the operator's stop does.
     private func stopFullScreen() {
-        appliedFullScreenChoice = fullScreenChoices
+        fullScreenChoices.dropAll()
         pendingFullScreen?.stop()
         pendingFullScreen = nil
+        endFullScreen()
+    }
+
+    /// Releases the full-screen video, as its own end does, which keeps a video chosen meanwhile; the background resumes and the lyrics show unless cleared.
+    private func endFullScreen() {
         guard let video = fullScreenPlayer else { return }
         video.stop()
         fullScreenPlayer = nil
@@ -972,4 +978,37 @@ public typealias ScreenID = UInt32
         syncLiveIndex()
         applyBackgroundCue(from: previous)
     }
+}
+
+/// The order of the operator's background or full-screen choices whose file is checked off the main actor (S1c, S1d): the last choice wins.
+/// A valid result applies only when every choice made after it failed its check; it waits while a newer one is still checked and is dropped
+/// once a newer one applied, so an older result never shows over a newer choice and an invalid newer choice never cancels a valid older one.
+@MainActor private final class Choices {
+    private var latest = 0, applied = 0, failed: Set<Int> = [], waiting: (choice: Int, apply: () -> Void)?
+
+    /// Numbers a new choice.
+    func make() -> Int { latest += 1; return latest }
+    /// Whether a choice made after the last one applied is still checked.
+    var isChecking: Bool { (applied + 1 ..< latest + 1).contains { !failed.contains($0) } }
+
+    /// Runs `apply` for a valid choice now when every newer choice failed, later when the newer ones still checked fail, or never.
+    func succeed(_ choice: Int, _ apply: @escaping () -> Void) {
+        guard choice > applied else { return }
+        guard (choice + 1 ..< latest + 1).allSatisfy(failed.contains) else {
+            if choice > waiting?.choice ?? 0 { waiting = (choice, apply) }
+            return
+        }
+        (applied, failed, waiting) = (choice, [], nil)
+        apply()
+    }
+
+    /// Records a choice that failed its check, which may let the waiting older one apply.
+    func fail(_ choice: Int) {
+        guard choice > applied else { return }
+        failed.insert(choice)
+        if let waiting { succeed(waiting.choice, waiting.apply) }
+    }
+
+    /// Drops every choice made so far, as the operator's stop does.
+    func dropAll() { (applied, failed, waiting) = (latest, [], nil) }
 }

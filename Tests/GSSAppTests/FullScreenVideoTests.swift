@@ -183,7 +183,7 @@ import XCTest
         let start = Date()
         state.perform(.playFullScreen(film))
         waitFor(film, in: state)
-        let bound = max(3 * Date().timeIntervalSince(start), 1)
+        let bound = max(3 * Date().timeIntervalSince(start), 2)
         state.perform(.stopVideo)
         for leave in [AppCommand.stopVideo, .nextSlide] {
             let index = state.programIndex, played = expectation(description: "\(leave)")
@@ -198,15 +198,44 @@ import XCTest
         }
     }
 
-    /// The last choice wins: a video chosen again while another is still checked plays.
+    /// The last choice wins: a video chosen again while another is still checked plays, and the other never shows.
     func testTheSameVideoChosenAgainWinsOverAnotherStillChecked() throws {
-        let state = AppState(), film = try clip(frames: 24 * 30), other = try clip("other.mp4", frames: 24 * 30)
+        let state = AppState(), film = try clip(frames: 24 * 30), other = try clip("other.mp4", frames: 24 * 30), replaced = expectation(description: "replaced")
+        replaced.isInverted = true
+        let start = Date()
+        let subscription = state.$fullScreenVideo.sink { if $0 == other { replaced.fulfill() } }
         state.perform(.playFullScreen(film))
         state.perform(.playFullScreen(other))
         state.perform(.playFullScreen(film))
-        spin(1)
-        XCTAssertEqual(state.fullScreenVideo, film)
+        waitFor(film, in: state)
+        wait(for: [replaced], timeout: max(3 * Date().timeIntervalSince(start), 2))
+        subscription.cancel()
         XCTAssertEqual(state.fullScreenPlayer?.url, film)
+    }
+
+    /// The same video chosen twice is never restarted when the second check ends after the first one plays.
+    func testTheSameVideoChosenTwiceIsNotRestarted() throws {
+        let state = AppState(), film = try clip(frames: 24 * 30), start = Date()
+        state.perform(.playFullScreen(film))
+        state.perform(.playFullScreen(film))
+        waitFor(film, in: state)
+        let player = try XCTUnwrap(state.fullScreenPlayer?.player), restarted = expectation(description: "restarted")
+        restarted.isInverted = true
+        let subscription = state.$fullScreenVideo.dropFirst().sink { _ in restarted.fulfill() }
+        wait(for: [restarted], timeout: max(3 * Date().timeIntervalSince(start), 2))
+        subscription.cancel()
+        XCTAssertTrue(state.fullScreenPlayer?.player === player)
+    }
+
+    /// The natural end of a video discards only that video: another one chosen while its file is checked still plays.
+    func testAVideoChosenAsThePreviousOneEndsStillPlays() throws {
+        let state = AppState(), first = try clip(frames: 24 * 30), second = try clip("second.mp4")
+        state.perform(.playFullScreen(first))
+        waitFor(first, in: state)
+        state.perform(.playFullScreen(second))
+        state.fullScreenPlayer?.onEnd?()
+        XCTAssertNil(state.fullScreenVideo, "the first video ended")
+        waitFor(second, in: state)
     }
 
     func testOnScreenTextNamesTheVideo() throws {

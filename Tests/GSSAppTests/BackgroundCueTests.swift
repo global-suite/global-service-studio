@@ -137,6 +137,34 @@ import XCTest
         }
     }
 
+    /// S1d: a cue image still decoding never shows over a newer slide whose cue chose another image.
+    func testACueImageStillDecodingNeverShowsOverANewerCue() throws {
+        let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"), sections: ["c": media(.image, "Media/b.png")]))
+        let a = try png("a.png"), b = try png("b.png")
+        var published: [Background] = []
+        let subscription = state.$background.dropFirst().sink { published.append($0) }
+        state.fileQueue.suspend()
+        state.perform(.goToSlide(0))
+        state.perform(.goToSlide(2))
+        state.fileQueue.resume()
+        settle(state)
+        subscription.cancel()
+        XCTAssertEqual(state.background, .image(b))
+        XCTAssertFalse(published.contains(.image(a)), "the first cue's image never shows over the chorus")
+    }
+
+    /// A cue never fires while a full-screen video's file is still checked, as while it prepares or plays.
+    func testNoCueFiresWhileAFullScreenVideoIsChecked() throws {
+        let state = running(SongBackgrounds(sections: ["c": navy]), sequence: ["v1", "c"]), film = try clip("film.mp4", frames: 24 * 30)
+        state.perform(.nextSlide)
+        state.perform(.playFullScreen(film))
+        var item = state.program.plan.items[0]
+        item.sequence = ["c", "v1"]
+        state.perform(.updatePlanItem(at: 0, item))
+        XCTAssertEqual(state.background, .none, "the live slide is now the chorus, but the video being checked holds the cue")
+        waitFor(film, state.$fullScreenVideo)
+    }
+
     func testAManualBackgroundHoldsUntilTheNextCueAndSongsWithoutOneLeaveIt() {
         let state = running(SongBackgrounds(sections: ["c": navy]))
         state.perform(.nextSlide)

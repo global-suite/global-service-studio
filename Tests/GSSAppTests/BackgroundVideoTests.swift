@@ -133,11 +133,25 @@ import XCTest
         state.fileQueue.suspend()
         state.perform(.setBackground(.image(image)))
         state.perform(.setBackground(.video(url)))
-        spin(1)
+        waitFor(.video(url), in: state)
         state.fileQueue.resume()
         settle(state)
-        spin()
         XCTAssertEqual(state.background, .video(url))
+    }
+
+    /// The same video chosen twice is never restarted when the second check ends after the first video is on air.
+    func testTheSameVideoChosenTwiceIsNotRestarted() throws {
+        let state = AppState(), url = try clip(), start = Date()
+        state.perform(.setBackground(.video(url)))
+        state.perform(.setBackground(.video(url)))
+        waitFor(.video(url), in: state)
+        let video = try XCTUnwrap(state.backgroundVideo), restarted = expectation(description: "restarted")
+        restarted.isInverted = true
+        let subscription = state.$background.dropFirst().sink { _ in restarted.fulfill() }
+        wait(for: [restarted], timeout: max(3 * Date().timeIntervalSince(start), 2))
+        subscription.cancel()
+        XCTAssertTrue(state.backgroundVideo === video)
+        XCTAssertEqual(video.player.rate, 1)
     }
 
     func testTheSameVideoKeepsItsPlayerAndSlideChangesNeverTouchIt() throws {

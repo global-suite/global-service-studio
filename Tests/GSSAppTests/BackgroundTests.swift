@@ -141,6 +141,19 @@ import XCTest
         XCTAssertEqual(state.background, .color("#0B1F3A"), "a newer choice wins over an image still decoding")
     }
 
+    /// S1c: a newer choice that fails its check never cancels an older image still decoding.
+    func testAnImageStillDecodingShowsWhenANewerChoiceFails() throws {
+        let state = AppState(), image = try png(), text = folder.appendingPathComponent("notes.mp4")
+        try Data("Invented placeholder words".utf8).write(to: text)
+        state.fileQueue.suspend()
+        state.perform(.setBackground(.image(image)))
+        state.perform(.setBackground(.video(text)))
+        let shown = expectation(description: "image shown"), subscription = state.$background.sink { if $0 == .image(image) { shown.fulfill() } }
+        state.fileQueue.resume()
+        wait(for: [shown], timeout: 10)
+        subscription.cancel()
+    }
+
     func testAudienceOutputsShowTheBackgroundAndTheKeyOutputNever() throws {
         let state = AppState()
         for role in OutputRole.allCases { XCTAssertNil(state.mediaFill(for: role)) }
