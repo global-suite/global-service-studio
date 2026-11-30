@@ -9,7 +9,7 @@ import Combine
 }
 
 /// The player of a full-screen video (ADR 0008): played once with sound on the chosen audio device, over every audience output.
-/// It is opened and prepared when the command is applied, and released on stop.
+/// It is made once `BackgroundVideo.isPlayableVideo` accepts the file, and released on stop.
 @MainActor final class FullScreenVideo {
     let url: URL
     let player: AVPlayer
@@ -21,12 +21,11 @@ import Combine
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
 
-    /// Opens a playable local file with a video track, as a background video does; nil for anything else.
+    /// A player of a file `BackgroundVideo.isPlayableVideo` accepted; AVFoundation opens the file as the player prepares it.
     /// `audioOutputDeviceUID` is a Core Audio device UID; nil plays on the system default.
-    init?(url: URL, audioOutputDeviceUID: String?) {
-        guard let asset = BackgroundVideo.playableAsset(at: url) else { return nil }
+    init(url: URL, audioOutputDeviceUID: String?) {
         self.url = url
-        player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        player = AVPlayer(playerItem: AVPlayerItem(url: url))
         player.actionAtItemEnd = .pause
         player.audioOutputDeviceUniqueID = audioOutputDeviceUID
     }

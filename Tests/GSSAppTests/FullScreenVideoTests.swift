@@ -159,6 +159,82 @@ import XCTest
         XCTAssertFalse(state.shownLines.isEmpty)
     }
 
+    func testAnUnplayableChoiceNeverCancelsAPlayableVideo() throws {
+        let state = AppState(), film = try clip(frames: 24 * 30), text = folder.appendingPathComponent("notes.mp4")
+        try Data("Invented placeholder words".utf8).write(to: text)
+        state.perform(.playFullScreen(film))
+        state.perform(.playFullScreen(text))
+        waitFor(film, in: state)
+        let player = try XCTUnwrap(state.fullScreenPlayer?.player)
+        state.perform(.playFullScreen(text))
+        spin()
+        XCTAssertTrue(state.fullScreenPlayer?.player === player)
+        XCTAssertEqual(player.rate, 1)
+    }
+
+    /// A video stopped, or left by a move to another slide, before it is ready never plays. The same video without a stop plays first,
+    /// which proves the wait is long enough to see it.
+    func testAVideoStoppedBeforeItIsReadyNeverPlays() throws {
+        let state = AppState(), film = try clip()
+        state.perform(.goToSlide(0))
+        XCTAssertTrue(state.isOnAir)
+        XCTAssertGreaterThan(state.program.slides.count, 2)
+        let start = Date()
+        state.perform(.playFullScreen(film))
+        waitFor(film, in: state)
+        let bound = max(3 * Date().timeIntervalSince(start), 2)
+        state.perform(.stopVideo)
+        for leave in [AppCommand.stopVideo, .nextSlide] {
+            let index = state.programIndex, played = expectation(description: "\(leave)")
+            played.isInverted = true
+            let subscription = state.$fullScreenVideo.sink { if $0 == film { played.fulfill() } }
+            state.perform(.playFullScreen(film))
+            state.perform(leave)
+            wait(for: [played], timeout: bound)
+            subscription.cancel()
+            XCTAssertNil(state.fullScreenPlayer, "\(leave)")
+            XCTAssertEqual(state.programIndex, leave == .nextSlide ? index + 1 : index)
+        }
+    }
+
+    /// The last choice wins: a video chosen again while another is still checked plays, and the other never shows.
+    func testTheSameVideoChosenAgainWinsOverAnotherStillChecked() throws {
+        let state = AppState(), film = try clip(frames: 24 * 30), other = try clip("other.mp4", frames: 24 * 30), replaced = expectation(description: "replaced")
+        replaced.isInverted = true
+        let start = Date()
+        let subscription = state.$fullScreenVideo.sink { if $0 == other { replaced.fulfill() } }
+        state.perform(.playFullScreen(film))
+        state.perform(.playFullScreen(other))
+        state.perform(.playFullScreen(film))
+        waitFor(film, in: state)
+        wait(for: [replaced], timeout: max(3 * Date().timeIntervalSince(start), 2))
+        subscription.cancel()
+        XCTAssertEqual(state.fullScreenPlayer?.url, film)
+    }
+
+    func testTheSameVideoChosenTwiceIsNotRestarted() throws {
+        let state = AppState(), film = try clip(frames: 24 * 30), start = Date()
+        state.perform(.playFullScreen(film))
+        state.perform(.playFullScreen(film))
+        waitFor(film, in: state)
+        let player = try XCTUnwrap(state.fullScreenPlayer?.player), restarted = expectation(description: "restarted")
+        restarted.isInverted = true
+        let subscription = state.$fullScreenVideo.dropFirst().sink { _ in restarted.fulfill() }
+        wait(for: [restarted], timeout: max(3 * Date().timeIntervalSince(start), 2))
+        subscription.cancel()
+        XCTAssertTrue(state.fullScreenPlayer?.player === player)
+    }
+
+    func testAVideoChosenAsThePreviousOneEndsStillPlays() throws {
+        let state = AppState(), first = try clip(frames: 24 * 30), second = try clip("second.mp4")
+        state.perform(.playFullScreen(first))
+        waitFor(first, in: state)
+        state.perform(.playFullScreen(second))
+        state.fullScreenPlayer?.onEnd?()
+        XCTAssertNil(state.fullScreenVideo, "the first video ended")
+        waitFor(second, in: state)
+    }
+
     func testOnScreenTextNamesTheVideo() throws {
         let (state, _, _) = try playing()
         XCTAssertEqual(onScreenText(state, language: "en"), "On screen: Full-screen video: film · lyrics hidden until it ends")

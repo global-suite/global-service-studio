@@ -93,7 +93,7 @@ import XCTest
         XCTAssertNil(backgroundCue(previous: enter, current: ProgramPosition(item: "b", part: 0, section: "v1", songBackground: nil, partBackground: nil)), "a song without one")
 
         XCTAssertEqual(Background(cue: navy, library: folder), .color("#0B1F3A"))
-        XCTAssertNil(Background(cue: image, library: folder), "a missing file is skipped")
+        XCTAssertEqual(Background(cue: image, library: folder), .image(folder.appendingPathComponent("Media/a.png")), "a missing file is checked off the main thread")
         XCTAssertNil(Background(cue: media(.image, "../outside.png"), library: folder))
     }
 
@@ -101,6 +101,7 @@ import XCTest
         let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"), sections: ["c": navy]))
         let image = try png("a.png")
         state.perform(.nextSlide)
+        settle(state)
         XCTAssertEqual(state.background, .image(image), "the song's default goes on air with it")
         state.perform(.nextSlide)
         XCTAssertEqual(state.background, .image(image))
@@ -116,7 +117,58 @@ import XCTest
         state.perform(.goToSlide(6))
         state.perform(.setBackground(.color("#2B2B2B")))
         state.perform(.previousSlide)
+        settle(state)
         XCTAssertEqual(state.background, .image(image), "going back into the song is entering it; its last part has none")
+    }
+
+    func testACueImageShowsOnceDecodedUnlessAnotherWasChosen() throws {
+        for chosen in [nil, Background.color("#2B2B2B")] {
+            let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"))), image = try png("a.png")
+            state.fileQueue.suspend()
+            state.perform(.goToSlide(0))
+            XCTAssertEqual(state.shownLines, state.program.slides[0].slide.lines, "the words go live")
+            XCTAssertEqual(state.background, .none)
+            chosen.map { state.perform(.setBackground($0)) }
+            state.fileQueue.resume()
+            settle(state)
+            XCTAssertEqual(state.background, chosen ?? .image(image))
+        }
+    }
+
+    /// S1d: a cue image still decoding never shows over a newer slide whose cue chose another image.
+    func testACueImageStillDecodingNeverShowsOverANewerCue() throws {
+        let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"), sections: ["c": media(.image, "Media/b.png")]))
+        let a = try png("a.png"), b = try png("b.png")
+        var published: [Background] = []
+        let subscription = state.$background.dropFirst().sink { published.append($0) }
+        state.fileQueue.suspend()
+        state.perform(.goToSlide(0))
+        state.perform(.goToSlide(2))
+        state.fileQueue.resume()
+        settle(state)
+        subscription.cancel()
+        XCTAssertEqual(state.background, .image(b))
+        XCTAssertFalse(published.contains(.image(a)), "the first cue's image never shows over the chorus")
+    }
+
+    /// A cue never fires while a full-screen video's file is still checked, as while it prepares or plays; once the video that won over a
+    /// newer failed choice has ended, cues fire again.
+    func testNoCueFiresWhileAFullScreenVideoIsChecked() throws {
+        let state = running(SongBackgrounds(sections: ["c": navy]), sequence: ["v1", "c"]), film = try clip("film.mp4", frames: 24 * 30)
+        let text = folder.appendingPathComponent("notes.mp4")
+        try Data("Invented placeholder words".utf8).write(to: text)
+        state.perform(.nextSlide)
+        state.perform(.playFullScreen(film))
+        state.perform(.playFullScreen(text))
+        var item = state.program.plan.items[0]
+        item.sequence = ["c", "v1"]
+        state.perform(.updatePlanItem(at: 0, item))
+        XCTAssertEqual(state.background, .none, "the live slide is now the chorus, but the video being checked holds the cue")
+        waitFor(film, state.$fullScreenVideo)
+        state.fullScreenPlayer?.onEnd?()
+        state.perform(.goToSlide(2))
+        state.perform(.previousSlide)
+        XCTAssertEqual(state.background, .color("#0B1F3A"), "entering the chorus after the video ended fires its cue")
     }
 
     func testAManualBackgroundHoldsUntilTheNextCueAndSongsWithoutOneLeaveIt() {
@@ -139,6 +191,8 @@ import XCTest
         let state = running(SongBackgrounds(defaultBackground: media(.video, "Media/missing.mp4"), sections: ["c": media(.image, "Media/gone.png")]))
         state.perform(.setBackground(.color("#2B2B2B")))
         for slide in 0...3 { state.perform(.goToSlide(slide)) }
+        settle(state)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         XCTAssertEqual(state.background, .color("#2B2B2B"))
     }
 

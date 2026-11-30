@@ -99,6 +99,7 @@ import XCTest
         try Data("Invented placeholder words".utf8).write(to: text)
         state.perform(.setBackground(.color("#0B1F3A")))
         for invalid in [text, folder.appendingPathComponent("missing.png"), folder] { state.perform(.setBackground(.image(invalid))) }
+        settle(state)
         XCTAssertEqual(state.background, .color("#0B1F3A"), "a file that is not a readable image is ignored")
         XCTAssertNil(state.backgroundImage)
 
@@ -106,16 +107,50 @@ import XCTest
         XCTAssertNil(BackgroundImageLoader.image(at: text))
         XCTAssertEqual(BackgroundImageLoader.image(at: image).map { [$0.width, $0.height] }, [4, 2])
         state.perform(.setBackground(.image(image)))
+        settle(state)
         XCTAssertEqual(state.background, .image(image))
         XCTAssertEqual(state.backgroundImage.map { [$0.width, $0.height] }, [4, 2], "the image is decoded when the command is applied")
         state.perform(.setBackground(.image(text)))
+        settle(state)
         XCTAssertEqual(state.background, .image(image))
         state.perform(.setBackground(.color("#000000")))
         XCTAssertNil(state.backgroundImage)
         state.perform(.setBackground(.image(image)))
         state.perform(.clearBackground)
+        settle(state)
         XCTAssertEqual(state.background, .none)
         XCTAssertNil(state.backgroundImage)
+    }
+
+    func testAChosenImageIsDecodedOffTheMainThread() throws {
+        let state = AppState(), image = try png()
+        state.fileQueue.suspend()
+        state.perform(.setBackground(.image(image)))
+        XCTAssertEqual(state.background, .none, "nothing is decoded until the file queue runs")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.background, .image(image))
+        XCTAssertNotNil(state.backgroundImage)
+        state.perform(.clearBackground)
+        state.fileQueue.suspend()
+        state.perform(.setBackground(.image(image)))
+        state.perform(.setBackground(.color("#0B1F3A")))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.background, .color("#0B1F3A"), "a newer choice wins over an image still decoding")
+    }
+
+    /// S1c: a newer choice that fails its check never cancels an older image still decoding.
+    func testAnImageStillDecodingShowsWhenANewerChoiceFails() throws {
+        let state = AppState(), image = try png(), text = folder.appendingPathComponent("notes.mp4")
+        try Data("Invented placeholder words".utf8).write(to: text)
+        state.fileQueue.suspend()
+        state.perform(.setBackground(.image(image)))
+        state.perform(.setBackground(.video(text)))
+        let shown = expectation(description: "image shown"), subscription = state.$background.sink { if $0 == .image(image) { shown.fulfill() } }
+        state.fileQueue.resume()
+        wait(for: [shown], timeout: 10)
+        subscription.cancel()
     }
 
     func testAudienceOutputsShowTheBackgroundAndTheKeyOutputNever() throws {
@@ -126,6 +161,7 @@ import XCTest
         XCTAssertNil(state.mediaFill(for: .key), "the key output never shows the media layer")
         XCTAssertNil(state.mediaFill(for: .stage))
         state.perform(.setBackground(.image(try png())))
+        settle(state)
         let image = try XCTUnwrap(state.backgroundImage)
         XCTAssertEqual(state.mediaFill(for: .audience), .image(image))
         XCTAssertNil(state.mediaFill(for: .key))
@@ -166,9 +202,11 @@ import XCTest
         XCTAssertTrue(controller.validateMenuItem(try item("Black")))
         XCTAssertEqual(try item("Black").state, .off)
         try click("Choose Image…")
+        settle(state)
         XCTAssertEqual(state.background, .image(image))
         chosen = text
         try click("Choose Image…")
+        settle(state)
         XCTAssertEqual(state.background, .image(image), "a file that is not an image is ignored")
         chosen = nil
         try click("Choose Image…")

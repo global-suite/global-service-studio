@@ -1,38 +1,39 @@
 import AVFoundation
+import os
 import SwiftUI
 
 /// The player of a video background (ADR 0008): one muted, gapless loop that every audience output shares.
-/// It is opened and prepared when the command is applied, plays once it is live, and is stopped when another background replaces it.
+/// It is made once `isPlayableVideo` accepts the file, plays once it is live, and is stopped when another background replaces it.
 @MainActor final class BackgroundVideo {
     let url: URL
     let player = AVQueuePlayer()
     private(set) var looper: AVPlayerLooper?
     private var observation: NSKeyValueObservation?
 
-    /// Opens a playable file with a video track; nil for anything else, such as a missing file or a text file.
-    init?(url: URL) {
-        guard let asset = Self.playableAsset(at: url) else { return nil }
+    /// A muted loop of a file `isPlayableVideo` accepted; AVFoundation opens the file as the player prepares it.
+    init(url: URL) {
         self.url = url
         player.isMuted = true
-        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: asset))
+        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: AVURLAsset(url: url)))
     }
 
-    /// The asset of a local file AVFoundation can play and that has a video track. Waits for the file to be opened, which
-    /// for a local file is quick; it runs when a command is applied, never on the render path.
-    nonisolated static func playableAsset(at url: URL, timeout: TimeInterval = 5) -> AVURLAsset? {
-        guard url.isFileURL, FileManager.default.isReadableFile(atPath: url.path) else { return nil }
-        let asset = AVURLAsset(url: url), done = DispatchSemaphore(value: 0), result = Result()
-        Task.detached {
-            if (try? await asset.load(.isPlayable)) == true, let tracks = try? await asset.loadTracks(withMediaType: .video) {
-                result.isVideo = !tracks.isEmpty
-            }
-            done.signal()
+    /// Whether a local file is one AVFoundation can play and has a video track, checked off the main actor (ADR 0012, rules 3 and 5):
+    /// only the answer comes back, never the asset. A missing file, a folder, a text file, or a check longer than `timeout` is not.
+    nonisolated static func isPlayableVideo(at url: URL, timeout: TimeInterval = 5) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let waiting = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: continuation)
+            let answer = { @Sendable (playable: Bool) in waiting.withLock { let first = $0; $0 = nil; return first }?.resume(returning: playable) }
+            Task.detached { answer(await hasVideoTrack(url)) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { answer(false) }
         }
-        return done.wait(timeout: .now() + timeout) == .success && result.isVideo ? asset : nil
     }
 
-    /// Safe unchecked: the task writes it before signalling, and it is read only after a successful wait on that signal.
-    private final class Result: @unchecked Sendable { var isVideo = false }
+    private nonisolated static func hasVideoTrack(_ url: URL) async -> Bool {
+        guard url.isFileURL, FileManager.default.isReadableFile(atPath: url.path) else { return false }
+        let asset = AVURLAsset(url: url)
+        guard (try? await asset.load(.isPlayable)) == true, let tracks = try? await asset.loadTracks(withMediaType: .video) else { return false }
+        return !tracks.isEmpty
+    }
 
     /// Calls `completion` once on the main thread when the first item is ready to play (true) or has failed (false).
     func prepare(_ completion: @escaping @MainActor (Bool) -> Void) {
