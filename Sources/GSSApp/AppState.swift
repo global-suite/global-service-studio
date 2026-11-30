@@ -337,7 +337,7 @@ public typealias ScreenID = UInt32
             if !program.range(of: item).isEmpty, item != previewItem { previewItem = item }
         case .addToService(let url, let position): addToService(url, position: position)
         case .addPresentationToService(let url, let position):
-            readFiles({ try Presentation.decode(from: Data(contentsOf: url)) }) { [weak self] read in
+            readInOrder({ try Presentation.decode(from: Data(contentsOf: url)) }) { [weak self] read in
                 guard let self else { return }
                 guard let deck = try? read.get() else {
                     return self.alert = AppAlert(title: Strings.text("The presentation could not be opened."), message: Strings.text("This file could not be read."))
@@ -376,11 +376,11 @@ public typealias ScreenID = UInt32
                     self.retryCueImages()
                 }
             }
-        case .saveSong: afterPendingChanges { [weak self, requested = song] in self?.saveSong(requested) }
+        case .saveSong: saveInOrder { [weak self, requested = song] in self?.saveSong(requested) }
         case .openMostRecentSong:
             songLoads += 1
             let load = songLoads, folder = libraryFolder
-            readFiles({ Library.exists(at: folder) ? try Library.open(folder).songs().mostRecent : nil }) { [weak self] read in
+            readInOrder({ Library.exists(at: folder) ? try Library.open(folder).songs().mostRecent : nil }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
                 self.library("The library folder could not be opened.") { try read.get().map { self.open($0.song, from: $0.url) } }
             }
@@ -391,7 +391,7 @@ public typealias ScreenID = UInt32
         case .openLibrarySong(let url):
             songLoads += 1
             let load = songLoads
-            readFiles({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
+            readInOrder({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
                 guard let song = try? read.get() else {
                     return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
@@ -540,6 +540,31 @@ public typealias ScreenID = UInt32
     /// Runs `then` once the changes asked for before it on `fileQueue`, such as an import or an add, are applied, so a save writes them too (S1c).
     private func afterPendingChanges(_ then: @escaping @MainActor @Sendable () -> Void) { readFiles({}) { _ in then() } }
 
+    /// Library reads and saves run as steps, in request order, each once the one before it is applied, so a read sees every save asked for before
+    /// it and a save every read asked for before it (S1c); a first step starts at once.
+    private var fileSteps: [(@escaping @MainActor @Sendable () -> Void) -> Void] = []
+    private(set) var isRunningFileStep = false
+
+    private func fileStep(_ step: @escaping (@escaping @MainActor @Sendable () -> Void) -> Void) {
+        fileSteps.append(step)
+        if !isRunningFileStep { nextFileStep() }
+    }
+
+    private func nextFileStep() {
+        isRunningFileStep = !fileSteps.isEmpty
+        if isRunningFileStep { fileSteps.removeFirst()({ [weak self] in self?.nextFileStep() }) }
+    }
+
+    /// Reads library files like `readFiles`, as a step.
+    private func readInOrder<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value, then apply: @escaping @MainActor @Sendable (Result<Value, any Error>) -> Void) {
+        fileStep { [weak self] done in self?.readFiles(work) { apply($0); done() } }
+    }
+
+    /// Runs a save as a step once the other changes asked for before it are applied (`afterPendingChanges`); the next step starts once it is written.
+    private func saveInOrder(_ save: @escaping @MainActor @Sendable () -> Void) {
+        fileStep { [weak self] done in self?.afterPendingChanges { save(); self?.readFiles({}) { _ in done() } } }
+    }
+
     /// Saves the song asked for with `write`: the current one while it has its id, else that one; marked open only when written and still prepared.
     private func saveSong(_ requested: Song) {
         let song = song.id == requested.id ? song : requested, index = index
@@ -555,9 +580,9 @@ public typealias ScreenID = UInt32
 
     /// Saves the service with `write`, marking it saved only when written and unchanged since. `waiting` is for the question before the service is
     /// replaced, as the save there was before: it waits for this one atomic write, so a failed save refuses the replacement (S1c).
-    /// Without it, the save first waits for the changes asked for before it with `afterPendingChanges`, then writes the plan like `saveSong`.
+    /// Without it, the save runs with `saveInOrder`, then writes the plan like `saveSong`.
     func saveService(waiting: Bool = false) {
-        guard waiting else { return afterPendingChanges { [weak self, requested = program.plan] in self?.writeService(requested) } }
+        guard waiting else { return saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested) } }
         writeService(program.plan, waiting: true)
     }
 
@@ -573,9 +598,12 @@ public typealias ScreenID = UInt32
     /// Quitting waits for it, so a write asked for just before is on disk, or its alert shows, before the app ends.
     func finishWrites(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
         let failures = writeFailures
-        afterPendingChanges { [weak self] in
-            guard let self else { return done(true) }
-            self.readFiles({}) { [weak self] _ in done((self?.writeFailures ?? failures) == failures) }
+        fileStep { [weak self] next in
+            self?.afterPendingChanges { [weak self] in
+                // One more turn, for a write that the result of an earlier job queued outside the steps.
+                guard let self else { return done(true) }
+                self.readFiles({}) { [weak self] _ in done((self?.writeFailures ?? failures) == failures); next() }
+            }
         }
     }
 
@@ -585,7 +613,7 @@ public typealias ScreenID = UInt32
         serviceLoads += 1
         let load = serviceLoads, folder = libraryFolder, index = index
         isServiceLoading = true
-        readFiles({ () throws -> (Plan, URL?, Result<[ResolvedPlanItem], any Error>) in
+        readInOrder({ () throws -> (Plan, URL?, Result<[ResolvedPlanItem], any Error>) in
             let (plan, file) = try read()
             return (plan, file, Result { Library.exists(at: folder) ? try Library.open(folder).resolve(plan, index: index).items : [] })
         }) { [weak self] read in
@@ -621,7 +649,7 @@ public typealias ScreenID = UInt32
     /// Reads a song file off the main actor and adds it like `add`, then, given `after` and `.end`, moves it from the end to just after the plan item
     /// with that id, or leaves it at the end when that item is gone; a file that cannot be read is reported in `alert`.
     func addToService(_ url: URL, position: ServicePosition, after: String? = nil) {
-        readFiles({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
+        readInOrder({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
             guard let self else { return }
             guard let song = try? read.get() else {
                 return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
