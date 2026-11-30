@@ -230,7 +230,7 @@ extension XCTestCase {
         XCTAssertEqual(plans.map(\.plan), [state.program.plan])
         XCTAssertEqual(state.serviceFile?.resolvingSymlinksInPath(), plans.first?.url.resolvingSymlinksInPath())
         XCTAssertEqual(try library.songs().songs.map { $0.url.resolvingSymlinksInPath() }, [try XCTUnwrap(state.openSongFile).resolvingSymlinksInPath()])
-        let taken = expectation(description: "the save took what to write"), gate = DispatchSemaphore(value: 0)
+        let taken = expectation(description: "the saves took what to write"), gate = DispatchSemaphore(value: 0)
         state.perform(.saveService)
         state.fileQueue.async { DispatchQueue.main.async { taken.fulfill() }; gate.wait() }
         wait(for: [taken], timeout: 10)
@@ -256,6 +256,7 @@ extension XCTestCase {
     /// S1c: a failed save keeps the unsaved changes and shows the same alert as before; asked before the service is replaced, it refuses that.
     func testAFailedSaveKeepsTheChangesAndRefusesTheReplacement() throws {
         let (state, library) = try stateWithLibrary(), controller = MainWindowController(state: state)
+        // Visible, so the controller shows the save's alert as a sheet instead of a modal alert that would wait for a click.
         controller.window?.orderFront(nil)
         try XCTSkipUnless(controller.window?.isVisible == true, "the alert would wait for a click")
         addTeardownBlock { controller.window?.attachedSheet.map { controller.window?.endSheet($0) }; controller.close() }

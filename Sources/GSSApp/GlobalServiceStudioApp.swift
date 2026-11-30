@@ -41,7 +41,8 @@ public enum GlobalServiceStudioApp {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// Asks to save unsaved changes to the service before quitting, then waits for the writes already asked for; only a failed write cancels it.
+    /// Asks to save unsaved changes to the service before quitting, then waits for every write already asked for, so none is lost:
+    /// `.terminateLater` leaves the main thread free to apply their results, and only a failed write keeps the app open, with its alert.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard windowController.mayReplaceService(quitting: true) else { return .terminateCancel }
         state.finishWrites { NSApp.reply(toApplicationShouldTerminate: $0) }
