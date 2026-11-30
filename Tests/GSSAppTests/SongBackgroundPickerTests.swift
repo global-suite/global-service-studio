@@ -104,6 +104,23 @@ import XCTest
         subscription.cancel()
     }
 
+    /// S1c: the last choice for a part wins, whether None or the file was chosen last while the file imports.
+    func testTheLastChoiceForAPartWinsWhileAFileImports() throws {
+        let state = state(), outside = try png("Light.png"), section = state.song.sections[0].id
+        state.fileQueue.suspend()
+        state.perform(.setSongBackground(section: section, file: outside))
+        state.perform(.setSongBackground(section: section, file: nil))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertNil(state.song.backgrounds, "None, chosen last, wins over the file imported after it")
+        state.fileQueue.suspend()
+        state.perform(.setSongBackground(section: section, file: nil))
+        state.perform(.setSongBackground(section: section, file: outside))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.song.backgrounds?.sections?[section]?.kind, .image, "the file, chosen last, wins over None")
+    }
+
     func testAFileOutsideTheLibraryIsImportedIntoMedia() throws {
         let state = state(), outside = try png("Light.png"), song = state.song
         state.fileQueue.suspend()

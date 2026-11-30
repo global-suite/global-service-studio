@@ -202,6 +202,8 @@ public typealias ScreenID = UInt32
     private let chosenFolder: OSAllocatedUnfairLock<URL>
     /// Counts failed writes, so quitting knows whether the writes it waited for succeeded; other failures never count.
     private var writeFailures = 0
+    /// Counts the background choices of each song and part, so an import that finishes after a newer choice for that part is dropped (S1c).
+    private var songBackgroundChoices: [String: Int] = [:]
 
     /// The file the service was opened from or saved to; nil for a service never saved.
     @Published public private(set) var serviceFile: URL?
@@ -882,14 +884,15 @@ public typealias ScreenID = UInt32
     /// Empty containers are removed; the same value again, or a section the song does not have, changes nothing.
     private func setSongBackground(_ section: String?, _ file: URL?) {
         guard section.map({ id in song.sections.contains { $0.id == id } }) ?? true else { return }
+        let id = song.id, key = "\(id)/\(section ?? "")", choice = (songBackgroundChoices[key] ?? 0) + 1
+        songBackgroundChoices[key] = choice
         guard let file else { return storeSongBackground(section, nil) }
-        let id = song.id
         write("Some files could not be added.", message: String(format: Strings.text("These files are not images or videos, or could not be read:\n%@"), file.lastPathComponent),
               { try Library.open($0).importMedia(file) }) { [weak self] media in
             guard let self else { return }
             self.retryCueImages()
             let isVideo = UTType(filenameExtension: (media.path as NSString).pathExtension)?.conforms(to: .movie) == true
-            if self.song.id == id { self.storeSongBackground(section, ThemeBackground(kind: isVideo ? .video : .image, media: media)) }
+            if self.song.id == id, self.songBackgroundChoices[key] == choice { self.storeSongBackground(section, ThemeBackground(kind: isVideo ? .video : .image, media: media)) }
         }
     }
 
