@@ -107,7 +107,6 @@ import XCTest
         subscription.cancel()
     }
 
-    /// Choosing a file that is not a video never cancels a video still preparing, nor the one on air.
     func testAnUnplayableChoiceNeverCancelsAPlayableVideo() throws {
         let state = AppState(), url = try clip(), text = folder.appendingPathComponent("notes.mp4")
         try Data("Invented placeholder words".utf8).write(to: text)
@@ -121,7 +120,6 @@ import XCTest
         XCTAssertEqual(video.player.rate, 1)
     }
 
-    /// The last choice wins: a video chosen again after an image that is still decoding stays on air.
     func testTheSameVideoChosenAgainWinsOverAnImageStillDecoding() throws {
         let state = AppState(), url = try clip(), image = folder.appendingPathComponent("light.png")
         let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 2, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -139,7 +137,6 @@ import XCTest
         XCTAssertEqual(state.background, .video(url))
     }
 
-    /// The same video chosen twice is never restarted when the second check ends after the first video is on air.
     func testTheSameVideoChosenTwiceIsNotRestarted() throws {
         let state = AppState(), url = try clip(), start = Date()
         state.perform(.setBackground(.video(url)))

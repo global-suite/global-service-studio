@@ -159,7 +159,6 @@ import XCTest
         XCTAssertFalse(state.shownLines.isEmpty)
     }
 
-    /// Choosing a file that is not a video never cancels a video still preparing, nor the one playing.
     func testAnUnplayableChoiceNeverCancelsAPlayableVideo() throws {
         let state = AppState(), film = try clip(frames: 24 * 30), text = folder.appendingPathComponent("notes.mp4")
         try Data("Invented placeholder words".utf8).write(to: text)
@@ -213,7 +212,6 @@ import XCTest
         XCTAssertEqual(state.fullScreenPlayer?.url, film)
     }
 
-    /// The same video chosen twice is never restarted when the second check ends after the first one plays.
     func testTheSameVideoChosenTwiceIsNotRestarted() throws {
         let state = AppState(), film = try clip(frames: 24 * 30), start = Date()
         state.perform(.playFullScreen(film))
@@ -227,7 +225,6 @@ import XCTest
         XCTAssertTrue(state.fullScreenPlayer?.player === player)
     }
 
-    /// The natural end of a video discards only that video: another one chosen while its file is checked still plays.
     func testAVideoChosenAsThePreviousOneEndsStillPlays() throws {
         let state = AppState(), first = try clip(frames: 24 * 30), second = try clip("second.mp4")
         state.perform(.playFullScreen(first))

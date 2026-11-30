@@ -121,8 +121,6 @@ import XCTest
         XCTAssertEqual(state.background, .image(image), "going back into the song is entering it; its last part has none")
     }
 
-    /// ADR 0012 rule 3: a cue's image is decoded off the main thread when it goes live: the words go live at once and the image shows
-    /// once decoded, unless another background was chosen meanwhile.
     func testACueImageShowsOnceDecodedUnlessAnotherWasChosen() throws {
         for chosen in [nil, Background.color("#2B2B2B")] {
             let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png"))), image = try png("a.png")
@@ -153,16 +151,24 @@ import XCTest
         XCTAssertFalse(published.contains(.image(a)), "the first cue's image never shows over the chorus")
     }
 
-    /// A cue never fires while a full-screen video's file is still checked, as while it prepares or plays.
+    /// A cue never fires while a full-screen video's file is still checked, as while it prepares or plays; once the video that won over a
+    /// newer failed choice has ended, cues fire again.
     func testNoCueFiresWhileAFullScreenVideoIsChecked() throws {
         let state = running(SongBackgrounds(sections: ["c": navy]), sequence: ["v1", "c"]), film = try clip("film.mp4", frames: 24 * 30)
+        let text = folder.appendingPathComponent("notes.mp4")
+        try Data("Invented placeholder words".utf8).write(to: text)
         state.perform(.nextSlide)
         state.perform(.playFullScreen(film))
+        state.perform(.playFullScreen(text))
         var item = state.program.plan.items[0]
         item.sequence = ["c", "v1"]
         state.perform(.updatePlanItem(at: 0, item))
         XCTAssertEqual(state.background, .none, "the live slide is now the chorus, but the video being checked holds the cue")
         waitFor(film, state.$fullScreenVideo)
+        state.fullScreenPlayer?.onEnd?()
+        state.perform(.goToSlide(2))
+        state.perform(.previousSlide)
+        XCTAssertEqual(state.background, .color("#0B1F3A"), "entering the chorus after the video ended fires its cue")
     }
 
     func testAManualBackgroundHoldsUntilTheNextCueAndSongsWithoutOneLeaveIt() {

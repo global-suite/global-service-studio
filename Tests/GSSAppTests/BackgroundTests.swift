@@ -122,7 +122,6 @@ import XCTest
         XCTAssertNil(state.backgroundImage)
     }
 
-    /// ADR 0012 rule 3: an image chosen by hand is decoded on the file queue, and shows once decoded unless another background was chosen first.
     func testAChosenImageIsDecodedOffTheMainThread() throws {
         let state = AppState(), image = try png()
         state.fileQueue.suspend()
