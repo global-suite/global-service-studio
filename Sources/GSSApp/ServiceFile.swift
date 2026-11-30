@@ -55,18 +55,19 @@ final class ServiceMenus: NSObject, NSMenuDelegate {
 }
 
 extension MainWindowController: NSOpenSavePanelDelegate {
-    /// Asks the questions `ServiceFile.questions` gives, one alert at a time; false when the operator cancels or saving fails.
-    func mayReplaceService(quitting: Bool = false) -> Bool {
+    /// Asks the questions `ServiceFile.questions` gives, one alert at a time, with `ask`; false when the operator cancels or saving fails.
+    /// Save waits for its write, so a failed save never lets the service it protected be replaced (S1c).
+    func mayReplaceService(quitting: Bool = false, ask: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
         for question in ServiceFile.questions(unsaved: state.hasUnsavedServiceChanges, onAir: state.isOnAir, quitting: quitting) {
             let alert = NSAlert(), save = question == .saveChanges
             alert.messageText = Strings.text(save ? "Do you want to save the changes to this service?" : "This ends what is on air.")
             alert.informativeText = Strings.text(save ? "Your changes are lost if you don't save them." : "The words leave the screens and the background stays.")
             for title in save ? ["Save", "Don't Save", "Cancel"] : ["Continue", "Cancel"] { alert.addButton(withTitle: Strings.text(title)) }
             alert.buttons.last?.keyEquivalent = "\u{1b}"
-            let answer = alert.runModal()
+            let answer = ask(alert)
             if answer == (save ? .alertThirdButtonReturn : .alertSecondButtonReturn) { return false }
             if save, answer == .alertFirstButtonReturn {
-                state.perform(.saveService)
+                state.saveService(waiting: true)
                 if state.hasUnsavedServiceChanges { return false }
             }
         }

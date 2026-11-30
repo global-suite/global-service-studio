@@ -26,7 +26,14 @@ extension XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let state = AppState()
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         return (state, try Library.open(folder))
+    }
+
+    /// Makes the library's Plans folder a file, so saving a service fails.
+    private func breakPlans(_ library: Library) throws {
+        try FileManager.default.removeItem(at: library.plansFolder)
+        try Data().write(to: library.plansFolder)
     }
 
     func testSongCommandsReturnBeforeTheFileIsReadAndApplyItAfterwards() throws {
@@ -203,5 +210,114 @@ extension XCTestCase {
             XCTAssertEqual(state.program.plan, plan, "\(command)")
             XCTAssertNil(state.serviceFile, "\(command)")
         }
+    }
+
+    /// S1c: saving returns before the write; the service and the song are marked saved once written, and only while unchanged since.
+    func testSavingReturnsBeforeTheWriteAndMarksItSavedAfter() throws {
+        let (state, library) = try stateWithLibrary()
+        state.perform(.setServiceInfo(title: "Saved Invented", date: "2026-11-21"))
+        state.fileQueue.suspend()
+        state.perform(.saveService)
+        state.perform(.saveSong)
+        XCTAssertTrue(state.hasUnsavedServiceChanges, "nothing is saved until the file queue runs")
+        XCTAssertNil(state.serviceFile)
+        XCTAssertNil(state.openSongFile)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertFalse(state.hasUnsavedServiceChanges)
+        let plans = try library.plans().plans
+        XCTAssertEqual(plans.map(\.plan), [state.program.plan])
+        XCTAssertEqual(state.serviceFile?.resolvingSymlinksInPath(), plans.first?.url.resolvingSymlinksInPath())
+        XCTAssertEqual(try library.songs().songs.map { $0.url.resolvingSymlinksInPath() }, [try XCTUnwrap(state.openSongFile).resolvingSymlinksInPath()])
+        state.fileQueue.suspend()
+        state.perform(.saveService)
+        state.perform(.saveSong)
+        state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-21"))
+        state.perform(.loadSong(other))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertTrue(state.hasUnsavedServiceChanges, "an edit made while the save was written stays unsaved")
+        XCTAssertNil(state.openSongFile, "a song prepared while the save was written is not the saved one")
+    }
+
+    /// S1c: a failed save keeps the unsaved changes and shows the same alert as before; asked before the service is replaced, it refuses that.
+    func testAFailedSaveKeepsTheChangesAndRefusesTheReplacement() throws {
+        let (state, library) = try stateWithLibrary(), controller = MainWindowController(state: state)
+        // Visible, so the controller shows the save's alert as a sheet instead of a modal alert that would wait for a click.
+        controller.window?.orderFront(nil)
+        addTeardownBlock { controller.window?.attachedSheet.map { controller.window?.endSheet($0) }; controller.close() }
+        try breakPlans(library)
+        state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-21"))
+        state.perform(.saveService)
+        settle(state)
+        XCTAssertTrue(state.hasUnsavedServiceChanges)
+        XCTAssertNil(state.serviceFile)
+        XCTAssertEqual(state.alert?.title, Strings.text("The service could not be saved."))
+        let plan = state.program.plan
+        var asked = 0
+        XCTAssertFalse(controller.mayReplaceService { _ in asked += 1; return .alertFirstButtonReturn }, "Save failed, so nothing replaces the service")
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(state.hasUnsavedServiceChanges)
+        XCTAssertEqual(state.program.plan, plan)
+        try FileManager.default.removeItem(at: library.plansFolder)
+        XCTAssertTrue(controller.mayReplaceService { _ in .alertFirstButtonReturn })
+        XCTAssertFalse(state.hasUnsavedServiceChanges, "a save that worked is applied before the service is replaced")
+        XCTAssertEqual(try library.plans().plans.map(\.plan), [plan])
+    }
+
+    /// S1c: a save asked for while the library folder opens goes to the new folder.
+    func testASaveAskedForWhileTheLibraryFolderOpensGoesToTheNewFolder() throws {
+        let (state, old) = try stateWithLibrary()
+        let new = FileManager.default.temporaryDirectory.appendingPathComponent("FileReadTests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: new) }
+        state.fileQueue.suspend()
+        state.perform(.chooseLibraryFolder(new))
+        state.perform(.saveSong)
+        state.perform(.saveService)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.libraryFolder, new)
+        XCTAssertEqual(try old.songs().songs.count, 0)
+        XCTAssertEqual(try old.plans().plans.count, 0)
+        XCTAssertEqual(try Library.open(new).songs().songs.map(\.song.id), [state.song.id])
+        XCTAssertEqual(try Library.open(new).plans().plans.map(\.plan.id), [state.program.plan.id])
+    }
+
+    /// S1b, S1c: an add asked for before a service request that is then dropped stays in the current service.
+    func testAnAddIsKeptWhenTheServiceAskedForAfterItIsDropped() throws {
+        let (state, library) = try stateWithLibrary()
+        let song = try library.save(hymn), url = try library.save(Plan(title: "Other Invented", date: "2026-11-15", items: []))
+        let id = state.program.plan.id
+        state.fileQueue.suspend()
+        state.perform(.addToService(song, position: .end))
+        state.perform(.openService(url))
+        state.perform(.goToSlide(0))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.program.plan.id, id)
+        XCTAssertEqual(state.program.plan.items.last?.song, hymn.id)
+        XCTAssertTrue(state.hasUnsavedServiceChanges)
+    }
+
+    /// S1c: quitting waits for the writes asked for before it, and only a failed write keeps the app open.
+    func testQuittingWaitsForPendingWritesAndOnlyAFailedWriteCancelsIt() throws {
+        let (state, library) = try stateWithLibrary()
+        var finished: [Bool] = []
+        state.fileQueue.suspend()
+        state.perform(.saveService)
+        state.perform(.openLibrarySong(library.songsFolder.appendingPathComponent("missing.song.json")))
+        state.finishWrites { finished.append($0) }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        XCTAssertEqual(finished, [], "quitting waits while the save is pending")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(finished, [true], "a song that could not be opened does not keep the app open")
+        XCTAssertEqual(state.alert?.title, Strings.text("The song could not be opened."))
+        XCTAssertEqual(try library.plans().plans.count, 1)
+        try breakPlans(library)
+        state.perform(.saveService)
+        state.finishWrites { finished.append($0) }
+        settle(state)
+        XCTAssertEqual(finished, [true, false])
     }
 }

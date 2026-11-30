@@ -12,6 +12,7 @@ import XCTest
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let state = AppState()
         state.perform(.chooseLibraryFolder(folder))
+        settle(state)
         return (state, try Library.open(folder))
     }
     private func saved(_ plan: Plan, in library: Library, modified: Date) throws -> URL {
@@ -39,6 +40,7 @@ import XCTest
         settle(state)
         XCTAssertTrue(state.hasUnsavedServiceChanges)
         state.perform(.saveService)
+        settle(state)
         XCTAssertFalse(state.hasUnsavedServiceChanges)
         let file = try XCTUnwrap(state.serviceFile)
         state.perform(.setServiceInfo(title: "Invented Evening", date: "2026-12-24"))
@@ -46,6 +48,7 @@ import XCTest
         state.perform(.setServiceInfo(title: "Ignored", date: "2026-13-40"))
         XCTAssertEqual(state.program.plan.title, "Invented Evening", "an invalid date is ignored")
         state.perform(.saveService)
+        settle(state)
         let plan = state.program.plan
         state.perform(.newService)
         state.perform(.openService(file))
@@ -72,6 +75,7 @@ import XCTest
         XCTAssertEqual(plan.title, "Invented Template")
         XCTAssertTrue(state.hasUnsavedServiceChanges, "a service from a template is new work")
         state.perform(.saveService)
+        settle(state)
         XCTAssertFalse(state.hasUnsavedServiceChanges)
         XCTAssertEqual(try Data(contentsOf: url), bytes, "the template is unchanged on disk")
         XCTAssertEqual(try library.plans().services.map(\.plan.id), [plan.id])

@@ -49,8 +49,10 @@ public enum AppCommand: Equatable, Sendable {
     /// Chooses how Live shows repeated parts, saved in the settings; the live slide stays on the same part.
     case setRepetitionMode(RepetitionMode)
     /// Makes a folder the library, creating its layout when the folder is empty, and saves it in the settings; a refused folder is reported in `alert`.
+    /// The folder is opened off the main thread, so it becomes `libraryFolder` after `perform` returns; a write asked for after it already goes to it.
     case chooseLibraryFolder(URL)
     /// Saves the current song in the library, creating the library the first time; a failure is reported in `alert`.
+    /// Like every write, it is done off the main thread, and the song is marked saved once written, if it is still the one prepared.
     case saveSong
     /// Opens the most recently modified song of the library when the folder holds one; never creates the library.
     case openMostRecentSong
@@ -91,7 +93,7 @@ public enum AppCommand: Equatable, Sendable {
     case openService(URL)
     /// Opens the most recently changed dated service of the library, else starts a new one; never creates the library.
     case openLaunchService
-    /// Saves the service in the library, creating the library the first time; a failure is reported in `alert`.
+    /// Saves the service in the library, creating the library the first time; it is marked saved once written, if unchanged since. A failure is reported in `alert`.
     case saveService
     /// Changes the title, the `YYYY-MM-DD` date and, unless nil, the `HH:MM` start time of the service, saved as the first of its times
     /// (an empty one removes it); an empty title, an invalid date or an invalid start time is ignored.
@@ -107,12 +109,13 @@ public enum AppCommand: Equatable, Sendable {
     case selectPlanItem(Int?)
     /// Replaces a plan item, for this service only: a song item's sequence or arrangement never changes the song. Invalid items are ignored.
     case updatePlanItem(at: Int, PlanItem)
-    /// Sets how every image of a presentation of the service fills the screen, saved in its library file; the program follows at once and the
+    /// Sets how every image of a presentation of the service fills the screen, saved in its library file; the program follows once it is written and the
     /// live slide stays. A presentation not in the service is ignored; a failure is reported in `alert` and changes nothing.
     case setPresentationScaling(id: UUID, PresentationImageScaling)
 
     /// Sets the prepared song's background, saved with the song: a nil section is the song default, a section id that part's, and a nil file removes it.
-    /// A file outside the library is imported first; a refused file is reported in `alert` and changes nothing. Nothing goes on air.
+    /// A file outside the library is imported first, off the main thread, into the song still prepared; a refused file is reported in `alert` and changes nothing.
+    /// Nothing goes on air.
     case setSongBackground(section: String?, file: URL?)
 }
 
@@ -194,6 +197,11 @@ public typealias ScreenID = UInt32
     @Published public private(set) var isServiceLoading = false
     /// Count song and service requests, so a read that finishes after a newer request is dropped.
     private var songLoads = 0, serviceLoads = 0
+    /// The library folder chosen last that opened, set by that choice's job on `fileQueue`: writes read it in their own job, so one asked for
+    /// after a choice goes to that folder even before `libraryFolder` follows (S1c).
+    private let chosenFolder: OSAllocatedUnfairLock<URL>
+    /// Counts failed writes, so quitting knows whether the writes it waited for succeeded; other failures never count.
+    private var writeFailures = 0
 
     /// The file the service was opened from or saved to; nil for a service never saved.
     @Published public private(set) var serviceFile: URL?
@@ -248,7 +256,8 @@ public typealias ScreenID = UInt32
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
         program = Program(plan: Plan(title: "Sample", items: [PlanItem(id: "sample", kind: .song, song: SampleSong.song.id)]), songs: [SampleSong.song.id: SampleSong.song], mode: mode)
-        libraryFolder = settings?.libraryFolder ?? AppSettings.defaultLibraryFolder
+        let folder = settings?.libraryFolder ?? AppSettings.defaultLibraryFolder
+        (libraryFolder, chosenFolder) = (folder, OSAllocatedUnfairLock(initialState: folder))
         keyColor = settings?.keyColor ?? KeyColor.green.hex
         selectedPart = livePart
     }
@@ -356,18 +365,26 @@ public typealias ScreenID = UInt32
         case .addSection(let kind, let index): addSection(kind, at: index)
         case .setRepetitionMode(let mode): setRepetitionMode(mode)
         case .chooseLibraryFolder(let folder):
-            library("The library folder could not be opened.") {
-                _ = try Library.open(folder)
-                settings?.libraryFolder = folder
-                libraryFolder = folder
-                openLibraryIndex()
-                retryCueImages()
+            let chosen = chosenFolder
+            readFiles({ _ = try Library.open(folder); chosen.withLock { $0 = folder } }) { [weak self] opened in
+                guard let self else { return }
+                self.library("The library folder could not be opened.") {
+                    try opened.get()
+                    self.settings?.libraryFolder = folder
+                    self.libraryFolder = folder
+                    self.openLibraryIndex()
+                    self.retryCueImages()
+                }
             }
         case .saveSong:
-            library("The song could not be saved.") {
-                guard let index else { openSongFile = try Library.open(libraryFolder).save(song); return openLibraryIndex() }
-                openSongFile = try index.save(song)
-                showLibrary(problems: true)
+            let song = song, index = index
+            write("The song could not be saved.", { folder in
+                guard let index, index.library.folder == folder else { return (try Library.open(folder).save(song), false) }
+                return (try index.save(song), true)
+            }) { [weak self] url, indexed in
+                guard let self else { return }
+                if self.song == song { self.openSongFile = url }
+                indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
             }
         case .openMostRecentSong:
             songLoads += 1
@@ -428,11 +445,7 @@ public typealias ScreenID = UInt32
                 let latest = plans.filter { !$0.plan.isTemplate }.max { $0.modified < $1.modified }
                 return latest.map { ($0.plan, $0.url) } ?? (fresh, nil)
             }
-        case .saveService:
-            library("The service could not be saved.") {
-                serviceFile = try Library.open(libraryFolder).save(program.plan)
-                hasUnsavedServiceChanges = false
-            }
+        case .saveService: saveService()
         case .setServiceInfo(let title, let date, let start):
             var plan = program.plan
             (plan.title, plan.date) = (title.trimmingCharacters(in: .whitespacesAndNewlines), date)
@@ -463,12 +476,13 @@ public typealias ScreenID = UInt32
             editPlan(plan) { $0 }
         case .setPresentationScaling(let id, let scaling):
             guard program.presentations[id] != nil else { return }
-            library("The presentation could not be saved.") {
-                guard Library.exists(at: libraryFolder), let edited = try Library.open(libraryFolder).setScaling(scaling, ofPresentation: id) else {
-                    throw CocoaError(.fileNoSuchFile)
-                }
-                rebuildProgram(presentations: program.presentations.merging([id: edited]) { $1 })
-                loadPresentations()
+            write("The presentation could not be saved.", { folder in
+                guard Library.exists(at: folder), let edited = try Library.open(folder).setScaling(scaling, ofPresentation: id) else { throw CocoaError(.fileNoSuchFile) }
+                return edited
+            }) { [weak self] edited in
+                guard let self else { return }
+                if self.program.presentations[id] != nil { self.rebuildProgram(presentations: self.program.presentations.merging([id: edited]) { $1 }) }
+                self.loadPresentations()
             }
         default: break
         }
@@ -513,6 +527,40 @@ public typealias ScreenID = UInt32
             let result = Result { try work() }
             DispatchQueue.main.async { apply(result) }
         }
+    }
+
+    /// Runs a write on `fileQueue` with the library folder chosen last, like `readFiles`, and passes its value to `apply` on the main actor once written;
+    /// a failure is counted and reported in `alert` with the localized title and the library's message, or `message`. `waiting` writes before returning.
+    private func write<Value: Sendable>(_ title: String, message: String? = nil, waiting: Bool = false, _ work: @escaping @Sendable (URL) throws -> Value,
+                                        then apply: @escaping @MainActor @Sendable (Value) -> Void) {
+        let folder = chosenFolder
+        let finish: @MainActor @Sendable (Result<Value, any Error>) -> Void = { [weak self] written in
+            guard let self else { return }
+            do { apply(try written.get()) } catch {
+                self.writeFailures += 1
+                self.alert = AppAlert(title: Strings.text(title), message: message ?? Strings.libraryMessage(for: error))
+            }
+        }
+        // No job on `fileQueue` waits for the main thread, so waiting for it cannot deadlock.
+        if waiting { return finish(fileQueue.sync { Result { try work(folder.withLock { $0 }) } }) }
+        readFiles({ try work(folder.withLock { $0 }) }, then: finish)
+    }
+
+    /// Saves the service with `write`, marking it saved only when written and unchanged since. `waiting` is for the question before the service is
+    /// replaced, as the save there was before: it waits for this one atomic write, so a failed save refuses the replacement (S1c).
+    func saveService(waiting: Bool = false) {
+        let plan = program.plan
+        write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan) }) { [weak self] file in
+            guard let self, self.program.plan == plan else { return }
+            (self.serviceFile, self.hasUnsavedServiceChanges) = (file, false)
+        }
+    }
+
+    /// Calls `done` on the main actor once every file job asked for so far has run and been applied: false when a write among them failed.
+    /// Quitting waits for it, so a write asked for just before is on disk, or its alert shows, before the app ends.
+    func finishWrites(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let failures = writeFailures
+        readFiles({}) { [weak self] _ in done((self?.writeFailures ?? failures) == failures) }
     }
 
     /// Reads a plan and its file with `read` and resolves it against the library, both off the main actor, then makes it the service;
@@ -834,19 +882,20 @@ public typealias ScreenID = UInt32
     /// Empty containers are removed; the same value again, or a section the song does not have, changes nothing.
     private func setSongBackground(_ section: String?, _ file: URL?) {
         guard section.map({ id in song.sections.contains { $0.id == id } }) ?? true else { return }
-        var value: ThemeBackground?
-        if let file {
-            do {
-                let media = try Library.open(libraryFolder).importMedia(file)
-                let isVideo = UTType(filenameExtension: (media.path as NSString).pathExtension)?.conforms(to: .movie) == true
-                value = ThemeBackground(kind: isVideo ? .video : .image, media: media)
-                retryCueImages()
-            } catch {
-                alert = AppAlert(title: Strings.text("Some files could not be added."),
-                                 message: String(format: Strings.text("These files are not images or videos, or could not be read:\n%@"), file.lastPathComponent))
-                return
-            }
+        guard let file else { return storeSongBackground(section, nil) }
+        let id = song.id
+        write("Some files could not be added.", message: String(format: Strings.text("These files are not images or videos, or could not be read:\n%@"), file.lastPathComponent),
+              { try Library.open($0).importMedia(file) }) { [weak self] media in
+            guard let self else { return }
+            self.retryCueImages()
+            let isVideo = UTType(filenameExtension: (media.path as NSString).pathExtension)?.conforms(to: .movie) == true
+            if self.song.id == id { self.storeSongBackground(section, ThemeBackground(kind: isVideo ? .video : .image, media: media)) }
         }
+    }
+
+    /// Stores a background of the prepared song, as `setSongBackground` describes; a section the song no longer has changes nothing.
+    private func storeSongBackground(_ section: String?, _ value: ThemeBackground?) {
+        guard section.map({ id in song.sections.contains { $0.id == id } }) ?? true else { return }
         var backgrounds = song.backgrounds ?? SongBackgrounds()
         if let section {
             var sections = backgrounds.sections ?? [:]

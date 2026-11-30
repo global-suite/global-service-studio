@@ -116,6 +116,7 @@ import XCTest
         let planURL = try library.save(Plan(title: "Invented", date: "2026-11-22", items: [deckItem(deck), gone]))
         let state = AppState()
         state.perform(.chooseLibraryFolder(library.folder))
+        settle(state)
         state.perform(.openService(planURL))
         settle(state)
         XCTAssertEqual(state.program.slides.map(\.image), [first, second, nil])
