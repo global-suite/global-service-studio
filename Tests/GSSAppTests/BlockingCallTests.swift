@@ -1,0 +1,72 @@
+import Foundation
+import XCTest
+
+/// ADR 0012, "Enforcement": the known blocking calls in the sources of `GSSApp`, outside comments, are only those reviewed here.
+/// It is a text check, not a proof: it counts calls by file and cannot see which thread a line runs on, so each count was read and given a reason.
+final class BlockingCallTests: XCTestCase {
+    /// The known blocking calls, by name, and the text that finds them.
+    private let calls: [(name: String, pattern: String)] = [
+        ("Data(contentsOf:)", #"Data\(contentsOf:"#),
+        ("write(to:)", #"write\(to:"#),
+        ("Library.open", #"Library\.open\("#),
+        ("a semaphore wait", #"DispatchSemaphore|\.wait\("#),
+        ("a queue's sync, such as fileQueue.sync", #"\.sync\s*[{(]"#),
+    ]
+
+    /// Each reviewed call: its file in `Sources/GSSApp`, the call, how many times it appears, and why it is there. The counts of a file and call add up.
+    /// "Known, on main" marks a call that runs on the main actor today, kept here so the test passes until issue #164 moves it.
+    private let reviewed: [(file: String, call: String, count: Int, reason: String)] = [
+        ("AppState.swift", "Data(contentsOf:)", 5, "reads songs, presentations and services in readInOrder or loadService closures, on fileQueue"),
+        ("AppState.swift", "Library.open", 8, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
+        ("AppState.swift", "Library.open", 2, "loadMedia and importMedia, on mediaQueue"),
+        ("AppState.swift", "Library.open", 1, "openLibraryIndex, on indexQueue"),
+        ("AppState.swift", "Library.open", 1, "known, on main: loadPresentations opens the library before it hands the listing to indexQueue"),
+        ("AppState.swift", "a queue's sync, such as fileQueue.sync", 1, "importMedia waits for fileQueue from mediaQueue; no fileQueue job waits for mediaQueue"),
+        ("AppState.swift", "a queue's sync, such as fileQueue.sync", 1,
+         "on main by design: write(waiting:) is the Save of the modal question before a service is replaced or the app quits (S1c)"),
+        ("LiveMeasurement.swift", "write(to:)", 1, "writes the report in a detached task, off the main actor"),
+        ("LiveMeasurement.swift", "Library.open", 1, "inspect is a nonisolated helper run in a detached task"),
+        ("ServiceFile.swift", "Library.open", 1, "known, on main: ServiceMenus.menuNeedsUpdate lists the library's services when the menu opens"),
+        ("SongFile.swift", "Data(contentsOf:)", 1, "known, on main: File > Open Song reads the chosen file in the open panel's completion"),
+    ]
+
+    func testKnownBlockingCallsAppearOnlyWhereReviewed() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/GSSApp")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertFalse(files.isEmpty, "no sources found in \(sources.path)")
+        var allowed: [String: Int] = [:]
+        for entry in reviewed { allowed["\(entry.file)|\(entry.call)", default: 0] += entry.count }
+        for file in files {
+            let code = try String(contentsOf: file, encoding: .utf8).components(separatedBy: .newlines).map(Self.withoutComment).joined(separator: "\n")
+            let name = String(file.path.dropFirst(sources.path.count + 1))
+            for call in calls {
+                let found = try NSRegularExpression(pattern: call.pattern).numberOfMatches(in: code, range: NSRange(code.startIndex..., in: code))
+                let expected = allowed["\(name)|\(call.name)"] ?? 0
+                XCTAssertLessThanOrEqual(found, expected, """
+                    Sources/GSSApp/\(name) has \(found) × \(call.name), \(expected) reviewed. A new blocking call must not run on the main actor (ADR 0012, rule 3): \
+                    move it to fileQueue, mediaQueue, indexQueue or a nonisolated helper; if it already runs off the main actor, add it to `reviewed` in \
+                    BlockingCallTests.swift with the reason.
+                    """)
+            }
+        }
+    }
+
+    func testCommentsAreIgnored() {
+        XCTAssertEqual(Self.withoutComment("    /// Reads with Data(contentsOf:)."), "    ")
+        XCTAssertEqual(Self.withoutComment(#"let a = "x // y" // Library.open(f)"#), #"let a = "x // y" "#)
+    }
+
+    /// A line without its `//` comment; a `//` inside a string literal stays.
+    private static func withoutComment(_ line: String) -> String {
+        var inString = false, previous: Character = " "
+        for index in line.indices {
+            let character = line[index]
+            if character == "\"", previous != "\\" { inString.toggle() }
+            if !inString, character == "/", previous == "/" { return String(line[..<line.index(before: index)]) }
+            previous = character
+        }
+        return line
+    }
+}

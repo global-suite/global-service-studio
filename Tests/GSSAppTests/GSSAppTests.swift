@@ -508,6 +508,7 @@ import XCTest
     }
 
     private func settings() -> (AppSettings, UserDefaults) {
+        _ = TestHome.folder
         let name = "GSSAppTests.\(UUID().uuidString)", defaults = UserDefaults(suiteName: name)!
         addTeardownBlock { defaults.removePersistentDomain(forName: name) }
         return (AppSettings(defaults: defaults), defaults)
@@ -564,6 +565,7 @@ import XCTest
     }
 
     private func libraryFolder() -> URL {
+        _ = TestHome.folder
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("GSSAppTests-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return url

@@ -80,6 +80,8 @@ node .github/scripts/test-pr-policy.mjs      # after changing the policy workflo
 node .github/scripts/check-skills-index.mjs  # after adding, renaming or removing a skill
 ```
 
+File work runs off the main actor ([ADR 0012](adr/0012-concurrency-policy.md), rule 3). `Tests/GSSAppTests/BlockingCallTests.swift` fails when a known blocking call, such as `Data(contentsOf:)` or `Library.open`, appears in `Sources/GSSApp` more often than its reviewed list allows: move the call off the main actor, or, if it already runs off it, add it to the list with the reason.
+
 If `swift test` fails with `no such module 'XCTest'`, see [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
 
 ## Before you open a pull request
