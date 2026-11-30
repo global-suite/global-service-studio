@@ -67,6 +67,7 @@ struct LiveMeasurementOptions: Equatable {
         var outputs: [String] = []
         for round in 1...options.rounds {
             perform("openLaunchService", .openLaunchService)
+            while state.isServiceLoading { try? await Task.sleep(for: .milliseconds(10)) }
             guard !state.program.slides.isEmpty else { Self.fail("the most recent service has no slides") }
             await pause()
             if round == 1 { outputs = await showOutputs() }

@@ -87,10 +87,12 @@ import XCTest
         state.perform(.goToSlide(2))
         let shown = state.shownLines
         state.perform(.openLibrarySong(url))
+        settle(state)
         XCTAssertEqual(state.song, dusk)
         XCTAssertEqual(state.shownLines, shown)
         state.perform(.clearSlide)
         state.perform(.openLibrarySong(url))
+        settle(state)
         XCTAssertTrue(state.isCleared)
         XCTAssertEqual([state.programIndex, state.liveIndex], [2, -1])
         XCTAssertEqual(state.shownLines, [])
@@ -99,6 +101,7 @@ import XCTest
     func testAddToServiceAddsAfterTheLiveItemOrAtTheEndWithoutGoingOnAir() throws {
         let url = try savedDusk(), state = running([songItem(dawn), talk])
         state.perform(.addToService(url, position: .next))
+        settle(state)
         XCTAssertEqual(state.program.plan.items.first?.title, "Dusk Invented", "with nothing on air, the next item is the first")
         XCTAssertEqual(state.programIndex, -1)
         XCTAssertEqual(state.shownLines, [])
@@ -106,6 +109,7 @@ import XCTest
         state.perform(.addToService(url, position: .end))
         state.perform(.addToService(url, position: .next))
         state.perform(.addToService(url.deletingLastPathComponent().appendingPathComponent("missing.song.json"), position: .end))
+        settle(state)
         XCTAssertEqual(state.program.plan.items.map { $0.title ?? "" }, ["Dusk Invented", "", "Dusk Invented", "Talk", "Dusk Invented"])
         XCTAssertEqual([state.programIndex, state.liveItem, state.nextItem], [2, 1, 2])
         XCTAssertEqual(state.shownLines, ["Dawn one", "Dawn two"])
