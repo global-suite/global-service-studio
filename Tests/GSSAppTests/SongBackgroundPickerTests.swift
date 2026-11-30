@@ -121,6 +121,19 @@ import XCTest
         XCTAssertEqual(state.song.backgrounds?.sections?[section]?.kind, .image, "the file, chosen last, wins over None")
     }
 
+    /// S1c: a song saved while its background imports is written with that background.
+    func testASongSavedWhileItsBackgroundImportsIsWrittenWithIt() throws {
+        let state = state(), outside = try png("Light.png")
+        state.fileQueue.suspend()
+        state.perform(.setSongBackground(section: nil, file: outside))
+        state.perform(.saveSong)
+        state.fileQueue.resume()
+        settle(state)
+        let saved = try Library.open(state.libraryFolder).songs().songs.first { $0.song.id == state.song.id }
+        XCTAssertNotNil(state.song.backgrounds)
+        XCTAssertEqual(saved?.song.backgrounds, state.song.backgrounds)
+    }
+
     func testAFileOutsideTheLibraryIsImportedIntoMedia() throws {
         let state = state(), outside = try png("Light.png"), song = state.song
         state.fileQueue.suspend()

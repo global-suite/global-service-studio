@@ -6,13 +6,14 @@ import XCTest
 extension XCTestCase {
     /// Waits until every file read `state` started has run on its file queue and its result has been applied on the main actor;
     /// a stuck queue fails the test after 10 seconds instead of hanging it.
-    @MainActor func settle(_ state: AppState) {
+    @MainActor func settle(_ state: AppState, turns: Int = 2) {
         let read = expectation(description: "file reads run")
         state.fileQueue.async { read.fulfill() }
         wait(for: [read], timeout: 10)
         let applied = expectation(description: "file reads applied")
         DispatchQueue.main.async { applied.fulfill() }
         wait(for: [applied], timeout: 10)
+        if turns > 1 { settle(state, turns: turns - 1) }
     }
 }
 
@@ -229,12 +230,14 @@ extension XCTestCase {
         XCTAssertEqual(plans.map(\.plan), [state.program.plan])
         XCTAssertEqual(state.serviceFile?.resolvingSymlinksInPath(), plans.first?.url.resolvingSymlinksInPath())
         XCTAssertEqual(try library.songs().songs.map { $0.url.resolvingSymlinksInPath() }, [try XCTUnwrap(state.openSongFile).resolvingSymlinksInPath()])
-        state.fileQueue.suspend()
+        let taken = expectation(description: "the saves took what to write"), gate = DispatchSemaphore(value: 0)
         state.perform(.saveService)
         state.perform(.saveSong)
+        state.fileQueue.async { DispatchQueue.main.async { taken.fulfill() }; gate.wait() }
+        wait(for: [taken], timeout: 10)
         state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-21"))
         state.perform(.loadSong(other))
-        state.fileQueue.resume()
+        gate.signal()
         settle(state)
         XCTAssertTrue(state.hasUnsavedServiceChanges, "an edit made while the save was written stays unsaved")
         XCTAssertNil(state.openSongFile, "a song prepared while the save was written is not the saved one")
@@ -245,6 +248,7 @@ extension XCTestCase {
         let (state, library) = try stateWithLibrary(), controller = MainWindowController(state: state)
         // Visible, so the controller shows the save's alert as a sheet instead of a modal alert that would wait for a click.
         controller.window?.orderFront(nil)
+        try XCTSkipUnless(controller.window?.isVisible == true, "the alert would wait for a click")
         addTeardownBlock { controller.window?.attachedSheet.map { controller.window?.endSheet($0) }; controller.close() }
         try breakPlans(library)
         state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-21"))
@@ -297,6 +301,39 @@ extension XCTestCase {
         XCTAssertEqual(state.program.plan.id, id)
         XCTAssertEqual(state.program.plan.items.last?.song, hymn.id)
         XCTAssertTrue(state.hasUnsavedServiceChanges)
+    }
+
+    /// S1c: a save asked for while an add is still read writes the plan with the add.
+    func testAServiceSavedWhileAnAddIsReadIsWrittenWithIt() throws {
+        let (state, library) = try stateWithLibrary()
+        let song = try library.save(hymn)
+        state.fileQueue.suspend()
+        state.perform(.addToService(song, position: .end))
+        state.perform(.saveService)
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.program.plan.items.last?.song, hymn.id)
+        XCTAssertEqual(try library.plans().plans.map(\.plan), [state.program.plan])
+        XCTAssertFalse(state.hasUnsavedServiceChanges)
+    }
+
+    /// S1c: media imported while the library folder opens goes to the new folder.
+    func testMediaImportedWhileTheLibraryFolderOpensGoesToTheNewFolder() throws {
+        let (state, old) = try stateWithLibrary()
+        let new = FileManager.default.temporaryDirectory.appendingPathComponent("FileReadTests-\(UUID().uuidString)")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Invented-\(UUID().uuidString).png")
+        addTeardownBlock { try? FileManager.default.removeItem(at: new); try? FileManager.default.removeItem(at: file) }
+        try Data([1, 2, 3]).write(to: file)
+        state.fileQueue.suspend()
+        state.perform(.chooseLibraryFolder(new))
+        state.perform(.importMedia([file]))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        state.fileQueue.resume()
+        settle(state)
+        let imported = expectation(description: "media imported")
+        withExtendedLifetime(state.$isImportingMedia.first { !$0 }.sink { _ in imported.fulfill() }) { wait(for: [imported], timeout: 10) }
+        XCTAssertEqual(try old.media().count, 0)
+        XCTAssertEqual(try Library.open(new).media().count, 1)
     }
 
     /// S1c: quitting waits for the writes asked for before it, and only a failed write keeps the app open.

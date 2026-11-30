@@ -378,16 +378,7 @@ public typealias ScreenID = UInt32
                     self.retryCueImages()
                 }
             }
-        case .saveSong:
-            let song = song, index = index
-            write("The song could not be saved.", { folder in
-                guard let index, index.library.folder == folder else { return (try Library.open(folder).save(song), false) }
-                return (try index.save(song), true)
-            }) { [weak self] url, indexed in
-                guard let self else { return }
-                if self.song == song { self.openSongFile = url }
-                indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
-            }
+        case .saveSong: afterPendingChanges { [weak self] in self?.saveSong() }
         case .openMostRecentSong:
             songLoads += 1
             let load = songLoads, folder = libraryFolder
@@ -548,9 +539,31 @@ public typealias ScreenID = UInt32
         readFiles({ try work(folder.withLock { $0 }) }, then: finish)
     }
 
+    /// Runs `then` once the changes asked for before it on `fileQueue`, such as an import or an add, are applied, so a save writes them too (S1c).
+    private func afterPendingChanges(_ then: @escaping @MainActor @Sendable () -> Void) { readFiles({}) { _ in then() } }
+
+    /// Saves the current song with `write`, marking it open only when written and still the one prepared.
+    private func saveSong() {
+        let song = song, index = index
+        write("The song could not be saved.", { folder in
+            guard let index, index.library.folder == folder else { return (try Library.open(folder).save(song), false) }
+            return (try index.save(song), true)
+        }) { [weak self] url, indexed in
+            guard let self else { return }
+            if self.song == song { self.openSongFile = url }
+            indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
+        }
+    }
+
     /// Saves the service with `write`, marking it saved only when written and unchanged since. `waiting` is for the question before the service is
     /// replaced, as the save there was before: it waits for this one atomic write, so a failed save refuses the replacement (S1c).
+    /// Without it, the save first waits for the changes asked for before it with `afterPendingChanges`.
     func saveService(waiting: Bool = false) {
+        guard waiting else { return afterPendingChanges { [weak self] in self?.writeService() } }
+        writeService(waiting: true)
+    }
+
+    private func writeService(waiting: Bool = false) {
         let plan = program.plan
         write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan) }) { [weak self] file in
             guard let self, self.program.plan == plan else { return }
@@ -562,7 +575,10 @@ public typealias ScreenID = UInt32
     /// Quitting waits for it, so a write asked for just before is on disk, or its alert shows, before the app ends.
     func finishWrites(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
         let failures = writeFailures
-        readFiles({}) { [weak self] _ in done((self?.writeFailures ?? failures) == failures) }
+        afterPendingChanges { [weak self] in
+            guard let self else { return done(true) }
+            self.readFiles({}) { [weak self] _ in done((self?.writeFailures ?? failures) == failures) }
+        }
     }
 
     /// Reads a plan and its file with `read` and resolves it against the library, both off the main actor, then makes it the service;
@@ -855,10 +871,11 @@ public typealias ScreenID = UInt32
     private func importMedia(_ files: [URL]) {
         guard !files.isEmpty else { return }
         mediaLoads += 1
-        let load = mediaLoads, folder = libraryFolder
+        let load = mediaLoads, chosen = chosenFolder, fileJobs = fileQueue
         isImportingMedia = true
         mediaQueue.async {
-            let library = try? Library.open(folder)
+            // The folder chosen last, once the choices asked for before opened, as for writes; no job on `fileQueue` waits for `mediaQueue`.
+            let library = try? Library.open(fileJobs.sync { chosen.withLock { $0 } })
             let refused = files.filter { file in library.map { (try? $0.importMedia(file)) == nil } ?? true }.map(\.lastPathComponent)
             let listed = (try? library?.media()) ?? []
             DispatchQueue.main.async { [weak self] in
