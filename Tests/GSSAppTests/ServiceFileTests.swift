@@ -4,7 +4,7 @@ import XCTest
 @testable import GSSApp
 
 /// New, open and save services (issue #89); every text here is invented.
-final class ServiceFileTests: XCTestCase {
+@MainActor final class ServiceFileTests: XCTestCase {
     private let hymn = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
     /// A state whose library is a new temporary folder.
     private func stateWithLibrary() throws -> (AppState, Library) {

@@ -4,11 +4,10 @@ import ImageIO
 import XCTest
 @testable import GSSApp
 
-final class MediaLibraryStateTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class MediaLibraryStateTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSMediaLibraryStateTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSMediaLibraryStateTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 

@@ -5,7 +5,7 @@ import XCTest
 @testable import GSSApp
 
 /// The stage teleprompter on its own display (issue #96); every text here is invented.
-final class StageOutputTests: XCTestCase {
+@MainActor final class StageOutputTests: XCTestCase {
     private let screens = [ScreenInfo(id: 900_001, name: "Built-in"), ScreenInfo(id: 900_002, name: "Projector"),
                            ScreenInfo(id: 900_003, name: "Switcher"), ScreenInfo(id: 900_004, name: "Stage Monitor")]
 

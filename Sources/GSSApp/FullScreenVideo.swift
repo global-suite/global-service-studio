@@ -3,14 +3,14 @@ import Combine
 
 /// The position of the full-screen video, published about four times a second for the transport only,
 /// so the outputs, which observe the app state, are not redrawn by the clock.
-final class VideoClock: ObservableObject {
+@MainActor final class VideoClock: ObservableObject {
     @Published var elapsed: Double = 0
     @Published var duration: Double = 0
 }
 
 /// The player of a full-screen video (ADR 0008): played once with sound on the chosen audio device, over every audience output.
 /// It is opened and prepared when the command is applied, and released on stop.
-final class FullScreenVideo {
+@MainActor final class FullScreenVideo {
     let url: URL
     let player: AVPlayer
     /// Called on the main thread with the elapsed seconds, about four times a second while it plays.
@@ -40,7 +40,7 @@ final class FullScreenVideo {
     var elapsed: Double { player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0 }
 
     /// Calls `completion` once on the main thread when the item is ready to play (true) or has failed (false).
-    func prepare(_ completion: @escaping (Bool) -> Void) {
+    func prepare(_ completion: @escaping @MainActor (Bool) -> Void) {
         observation = player.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] player, _ in
             guard let status = player.currentItem?.status, status != .unknown else { return }
             DispatchQueue.main.async {
@@ -54,10 +54,10 @@ final class FullScreenVideo {
     /// Starts playing when the video goes live, with the clock and the end notification.
     func start() {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
-            if time.seconds.isFinite { self?.onTime?(time.seconds) }
+            MainActor.assumeIsolated { if time.seconds.isFinite { self?.onTime?(time.seconds) } }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak self] _ in
-            self?.onEnd?()
+            MainActor.assumeIsolated { self?.onEnd?() }
         }
         player.play()
     }

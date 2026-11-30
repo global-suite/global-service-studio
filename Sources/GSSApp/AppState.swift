@@ -125,8 +125,8 @@ public struct AppAlert: Equatable, Sendable {
 /// A display, by its Core Graphics display ID.
 public typealias ScreenID = UInt32
 
-/// The state the interface shows, changed only by `perform(_:)`.
-public final class AppState: ObservableObject {
+/// The state the interface shows, changed only by `perform(_:)`, on the main actor (ADR 0012, rule 2).
+@MainActor public final class AppState: ObservableObject {
     @Published public private(set) var mode: AppMode = .prepare
     /// The live slide within `slides` when the live item shows exactly the prepared song's slides, else -1.
     @Published public private(set) var liveIndex = 0
@@ -174,7 +174,7 @@ public final class AppState: ObservableObject {
     /// Where settings changes are saved; nil keeps them in memory.
     private let settings: AppSettings?
     /// Where the index of a library is kept; nil keeps no index and the list empty.
-    private let indexURL: ((Library) throws -> URL)?
+    private let indexURL: (@Sendable (Library) throws -> URL)?
     /// The serial queue every index load runs on, so two loads never open the same index file at once.
     private let indexQueue: DispatchQueue
     private var index: LibraryIndex?
@@ -220,7 +220,7 @@ public final class AppState: ObservableObject {
     /// A full-screen video being prepared; it plays when ready unless stopped or replaced first.
     private var pendingFullScreen: FullScreenVideo?
 
-    public init(settings: AppSettings? = nil, indexURL: ((Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index")) {
+    public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index")) {
         (self.indexURL, self.indexQueue) = (indexURL, indexQueue)
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)

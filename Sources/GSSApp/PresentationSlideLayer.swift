@@ -7,7 +7,7 @@ enum SlideContent: Equatable {
     case image(MediaReference, PresentationImageScaling)
 
     /// The shown presentation image with the live slide's scaling, else the shown lines; empty while cleared or during a full-screen video.
-    init(_ state: AppState, scaling: (PresentationImageScaling) -> PresentationImageScaling = { $0 }) {
+    @MainActor init(_ state: AppState, scaling: (PresentationImageScaling) -> PresentationImageScaling = { $0 }) {
         if let image = state.shownImage, let slide = state.liveProgramSlide {
             self = .image(image, scaling(slide.scaling))
         } else {

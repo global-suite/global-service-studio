@@ -123,7 +123,7 @@ enum OutputMenu {
 }
 
 /// Owns one output's menu and window, for the audience, key or stage role. The menu changes the state through commands; the window follows the state.
-final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValidation {
+@MainActor final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let state: AppState
     let role: OutputRole
     let menu: NSMenu
@@ -151,11 +151,11 @@ final class AudienceOutputController: NSObject, NSMenuDelegate, NSMenuItemValida
                 .sink { [weak state] _ in state?.preloadNextSlideImage(cache: imageCache) }
         }
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.screensChanged()
+            MainActor.assumeIsolated { self?.screensChanged() }
         }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    isolated deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
     /// Each role's menu title, show and hide items, shortcut with Command-Shift, and message when only one display is connected.
     private static let texts: [OutputRole: (title: String, show: String, hide: String, key: String, connect: String)] = [

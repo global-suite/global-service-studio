@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The player of a video background (ADR 0008): one muted, gapless loop that every audience output shares.
 /// It is opened and prepared when the command is applied, plays once it is live, and is stopped when another background replaces it.
-final class BackgroundVideo {
+@MainActor final class BackgroundVideo {
     let url: URL
     let player = AVQueuePlayer()
     private(set) var looper: AVPlayerLooper?
@@ -19,7 +19,7 @@ final class BackgroundVideo {
 
     /// The asset of a local file AVFoundation can play and that has a video track. Waits for the file to be opened, which
     /// for a local file is quick; it runs when a command is applied, never on the render path.
-    static func playableAsset(at url: URL, timeout: TimeInterval = 5) -> AVURLAsset? {
+    nonisolated static func playableAsset(at url: URL, timeout: TimeInterval = 5) -> AVURLAsset? {
         guard url.isFileURL, FileManager.default.isReadableFile(atPath: url.path) else { return nil }
         let asset = AVURLAsset(url: url), done = DispatchSemaphore(value: 0), result = Result()
         Task.detached {
@@ -31,10 +31,11 @@ final class BackgroundVideo {
         return done.wait(timeout: .now() + timeout) == .success && result.isVideo ? asset : nil
     }
 
+    /// Safe unchecked: the task writes it before signalling, and it is read only after a successful wait on that signal.
     private final class Result: @unchecked Sendable { var isVideo = false }
 
     /// Calls `completion` once on the main thread when the first item is ready to play (true) or has failed (false).
-    func prepare(_ completion: @escaping (Bool) -> Void) {
+    func prepare(_ completion: @escaping @MainActor (Bool) -> Void) {
         observation = player.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] player, _ in
             guard let status = player.currentItem?.status, status != .unknown else { return }
             DispatchQueue.main.async {

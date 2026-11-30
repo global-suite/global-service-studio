@@ -1,7 +1,7 @@
 import AppKit
 
 /// The main menu, built in code.
-enum MainMenu {
+@MainActor enum MainMenu {
     /// `output` is the Output menu, kept up to date by its owner; `services` fills the templates submenu of the File menu.
     static func make(output: NSMenu, services: ServiceMenus) -> NSMenu {
         let text = { (key: String) in Strings.text(key) }, name = Strings.appName

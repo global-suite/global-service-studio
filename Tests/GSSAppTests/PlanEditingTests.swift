@@ -4,7 +4,7 @@ import XCTest
 @testable import GSSApp
 
 /// Editing the service plan (issue #90); every text here is invented.
-final class PlanEditingTests: XCTestCase {
+@MainActor final class PlanEditingTests: XCTestCase {
     private var dawn: Song {
         var song = Song(title: "Dawn Invented", language: "en", sections: [
             SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Dawn one"]), SongLine(text: ["en": "Dawn two"]), SongLine(text: ["en": "Dawn three"])]),

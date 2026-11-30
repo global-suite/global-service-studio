@@ -10,7 +10,7 @@ import XCTest
 @testable import GSSApp
 
 /// Presentation slides on the audience, key and stage outputs (issue #137); every text and image here is invented.
-final class PresentationOutputTests: XCTestCase {
+@MainActor final class PresentationOutputTests: XCTestCase {
     private let first = MediaReference(path: "Media/Presentations/deck/001.png", sha256: String(repeating: "a", count: 64))
     private let second = MediaReference(path: "Media/Presentations/deck/002.png", sha256: String(repeating: "b", count: 64))
     private let dawn = Song(title: "Dawn Invented", language: "en", sections: [

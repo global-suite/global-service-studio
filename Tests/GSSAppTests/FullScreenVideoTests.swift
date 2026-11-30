@@ -5,11 +5,10 @@ import SwiftUI
 import XCTest
 @testable import GSSApp
 
-final class FullScreenVideoTests: XCTestCase {
-    private var folder: URL!
+@MainActor final class FullScreenVideoTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSFullScreenVideoTests-\(UUID().uuidString)")
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("GSSFullScreenVideoTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
@@ -96,7 +95,7 @@ final class FullScreenVideoTests: XCTestCase {
         state.perform(.seekVideo(by: -10))
         XCTAssertEqual(state.videoClock.elapsed, 2, accuracy: 0.5)
 
-        weak var released = state.fullScreenPlayer
+        weak let released = state.fullScreenPlayer
         autoreleasepool { state.perform(.stopVideo) }
         XCTAssertNil(state.fullScreenVideo)
         XCTAssertNil(released, "stop releases the player")
