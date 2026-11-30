@@ -49,7 +49,7 @@ public enum AppCommand: Equatable, Sendable {
     /// Chooses how Live shows repeated parts, saved in the settings; the live slide stays on the same part.
     case setRepetitionMode(RepetitionMode)
     /// Makes a folder the library, creating its layout when the folder is empty, and saves it in the settings; a refused folder is reported in `alert`.
-    /// The folder is opened off the main thread, so it becomes `libraryFolder` after `perform` returns; a write asked for after it already goes to it.
+    /// The folder is opened off the main thread, so it becomes `libraryFolder` after `perform` returns; a library read or write asked for after it already uses it.
     case chooseLibraryFolder(URL)
     /// Saves the current song in the library, creating the library the first time; a failure is reported in `alert`.
     case saveSong
@@ -196,7 +196,7 @@ public typealias ScreenID = UInt32
     @Published public private(set) var isServiceLoading = false
     /// Count song and service requests, so a read that finishes after a newer request is dropped.
     private var songLoads = 0, serviceLoads = 0
-    /// The library folder chosen last that opened, set on `fileQueue`, where writes read it, so they follow a choice still opening (S1c).
+    /// The library folder chosen last that opened, set on `fileQueue`, where library reads and writes read it, so they follow a choice still opening (S1c, S1f).
     private let chosenFolder: OSAllocatedUnfairLock<URL>
     /// Counts failed writes, so quitting knows whether the writes it waited for succeeded; other failures never count.
     private var writeFailures = 0
@@ -379,8 +379,11 @@ public typealias ScreenID = UInt32
         case .saveSong: saveInOrder { [weak self, requested = song] in self?.saveSong(requested) }
         case .openMostRecentSong:
             songLoads += 1
-            let load = songLoads, folder = libraryFolder
-            readInOrder({ Library.exists(at: folder) ? try Library.open(folder).songs().mostRecent : nil }) { [weak self] read in
+            let load = songLoads, chosen = chosenFolder
+            readInOrder({
+                let folder = chosen.withLock { $0 }
+                return Library.exists(at: folder) ? try Library.open(folder).songs().mostRecent : nil
+            }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
                 self.library("The library folder could not be opened.") { try read.get().map { self.open($0.song, from: $0.url) } }
             }
@@ -420,18 +423,18 @@ public typealias ScreenID = UInt32
         switch command {
         case .newService:
             let plan = Plan(title: Strings.text("Service"), date: ServiceDate.today, items: [])
-            loadService { (plan, nil) }
+            loadService { _ in (plan, nil) }
         case .newServiceFromTemplate(let url):
             let today = ServiceDate.today
-            loadService(unsaved: true) {
+            loadService(unsaved: true) { _ in
                 var plan = try Plan.decode(from: Data(contentsOf: url))
                 (plan.id, plan.date, plan.externalIds) = (UUID(), today, nil)
                 return (plan, nil)
             }
-        case .openService(let url): loadService { (try Plan.decode(from: Data(contentsOf: url)), url) }
+        case .openService(let url): loadService { _ in (try Plan.decode(from: Data(contentsOf: url)), url) }
         case .openLaunchService:
-            let folder = libraryFolder, fresh = Plan(title: Strings.text("Service"), date: ServiceDate.today, items: [])
-            loadService {
+            let fresh = Plan(title: Strings.text("Service"), date: ServiceDate.today, items: [])
+            loadService { folder in
                 let plans = Library.exists(at: folder) ? (try? Library.open(folder).plans().plans) ?? [] : []
                 let latest = plans.filter { !$0.plan.isTemplate }.max { $0.modified < $1.modified }
                 return latest.map { ($0.plan, $0.url) } ?? (fresh, nil)
@@ -609,12 +612,15 @@ public typealias ScreenID = UInt32
 
     /// Reads a plan and its file with `read` and resolves it against the library, both off the main actor, then makes it the service;
     /// `unsaved` marks it as new work. A plan that cannot be read is reported in `alert`, and a result older than the newest service request is dropped.
-    private func loadService(unsaved: Bool = false, _ read: @escaping @Sendable () throws -> (Plan, URL?)) {
+    /// `read` gets the library folder chosen last, like writes, and the index is used only when it is that folder's (S1f).
+    private func loadService(unsaved: Bool = false, _ read: @escaping @Sendable (URL) throws -> (Plan, URL?)) {
         serviceLoads += 1
-        let load = serviceLoads, folder = libraryFolder, index = index
+        let load = serviceLoads, chosen = chosenFolder, index = index
         isServiceLoading = true
         readInOrder({ () throws -> (Plan, URL?, Result<[ResolvedPlanItem], any Error>) in
-            let (plan, file) = try read()
+            let folder = chosen.withLock { $0 }
+            let (plan, file) = try read(folder)
+            let index = index?.library.folder == folder ? index : nil
             return (plan, file, Result { Library.exists(at: folder) ? try Library.open(folder).resolve(plan, index: index).items : [] })
         }) { [weak self] read in
             guard let self, load == self.serviceLoads else { return }
