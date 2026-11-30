@@ -92,16 +92,20 @@ final class PlaybackBench: NSObject, MTKViewDelegate {
         player.replaceCurrentItem(with: item)
         NotificationCenter.default.addObserver(
             self, selector: #selector(loop), name: .AVPlayerItemDidPlayToEndTime, object: item)
-        Task { @MainActor in
-            if let track = try? await item.asset.loadTracks(withMediaType: .video).first,
-               let rate = try? await track.load(.nominalFrameRate), rate > 0 {
-                fps = Double(rate)
-            }
+        Task { @MainActor [url] in
+            if let rate = await Self.frameRate(of: url) { fps = rate }
             openWindows()
             player.play()
         }
         // A safety net: a file that never plays still ends the run.
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 15) { [weak self] in self?.finish() }
+    }
+
+    /// The video track's frame rate, loaded off the main actor: before the macOS 26 SDK, AVAssetTrack is not Sendable.
+    private nonisolated static func frameRate(of url: URL) async -> Double? {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let rate = try? await track.load(.nominalFrameRate), rate > 0 else { return nil }
+        return Double(rate)
     }
 
     @objc private func loop() {
