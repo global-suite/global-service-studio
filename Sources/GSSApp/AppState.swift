@@ -52,7 +52,6 @@ public enum AppCommand: Equatable, Sendable {
     /// The folder is opened off the main thread, so it becomes `libraryFolder` after `perform` returns; a write asked for after it already goes to it.
     case chooseLibraryFolder(URL)
     /// Saves the current song in the library, creating the library the first time; a failure is reported in `alert`.
-    /// Like every write, it is done off the main thread, and the song is marked saved once written, if it is still the one prepared.
     case saveSong
     /// Opens the most recently modified song of the library when the folder holds one; never creates the library.
     case openMostRecentSong
@@ -197,8 +196,7 @@ public typealias ScreenID = UInt32
     @Published public private(set) var isServiceLoading = false
     /// Count song and service requests, so a read that finishes after a newer request is dropped.
     private var songLoads = 0, serviceLoads = 0
-    /// The library folder chosen last that opened, set by that choice's job on `fileQueue`: writes read it in their own job, so one asked for
-    /// after a choice goes to that folder even before `libraryFolder` follows (S1c).
+    /// The library folder chosen last that opened, set on `fileQueue`, where writes read it, so they follow a choice still opening (S1c).
     private let chosenFolder: OSAllocatedUnfairLock<URL>
     /// Counts failed writes, so quitting knows whether the writes it waited for succeeded; other failures never count.
     private var writeFailures = 0
@@ -378,7 +376,7 @@ public typealias ScreenID = UInt32
                     self.retryCueImages()
                 }
             }
-        case .saveSong: afterPendingChanges { [weak self] in self?.saveSong() }
+        case .saveSong: afterPendingChanges { [weak self, requested = song] in self?.saveSong(requested) }
         case .openMostRecentSong:
             songLoads += 1
             let load = songLoads, folder = libraryFolder
@@ -542,9 +540,9 @@ public typealias ScreenID = UInt32
     /// Runs `then` once the changes asked for before it on `fileQueue`, such as an import or an add, are applied, so a save writes them too (S1c).
     private func afterPendingChanges(_ then: @escaping @MainActor @Sendable () -> Void) { readFiles({}) { _ in then() } }
 
-    /// Saves the current song with `write`, marking it open only when written and still the one prepared.
-    private func saveSong() {
-        let song = song, index = index
+    /// Saves the song asked for with `write`: the current one while it has its id, else that one; marked open only when written and still prepared.
+    private func saveSong(_ requested: Song) {
+        let song = song.id == requested.id ? song : requested, index = index
         write("The song could not be saved.", { folder in
             guard let index, index.library.folder == folder else { return (try Library.open(folder).save(song), false) }
             return (try index.save(song), true)
@@ -557,14 +555,14 @@ public typealias ScreenID = UInt32
 
     /// Saves the service with `write`, marking it saved only when written and unchanged since. `waiting` is for the question before the service is
     /// replaced, as the save there was before: it waits for this one atomic write, so a failed save refuses the replacement (S1c).
-    /// Without it, the save first waits for the changes asked for before it with `afterPendingChanges`.
+    /// Without it, the save first waits for the changes asked for before it with `afterPendingChanges`, then writes the plan like `saveSong`.
     func saveService(waiting: Bool = false) {
-        guard waiting else { return afterPendingChanges { [weak self] in self?.writeService() } }
-        writeService(waiting: true)
+        guard waiting else { return afterPendingChanges { [weak self, requested = program.plan] in self?.writeService(requested) } }
+        writeService(program.plan, waiting: true)
     }
 
-    private func writeService(waiting: Bool = false) {
-        let plan = program.plan
+    private func writeService(_ requested: Plan, waiting: Bool = false) {
+        let plan = program.plan.id == requested.id ? program.plan : requested
         write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan) }) { [weak self] file in
             guard let self, self.program.plan == plan else { return }
             (self.serviceFile, self.hasUnsavedServiceChanges) = (file, false)

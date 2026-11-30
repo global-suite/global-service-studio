@@ -230,23 +230,32 @@ extension XCTestCase {
         XCTAssertEqual(plans.map(\.plan), [state.program.plan])
         XCTAssertEqual(state.serviceFile?.resolvingSymlinksInPath(), plans.first?.url.resolvingSymlinksInPath())
         XCTAssertEqual(try library.songs().songs.map { $0.url.resolvingSymlinksInPath() }, [try XCTUnwrap(state.openSongFile).resolvingSymlinksInPath()])
-        let taken = expectation(description: "the saves took what to write"), gate = DispatchSemaphore(value: 0)
+        let taken = expectation(description: "the save took what to write"), gate = DispatchSemaphore(value: 0)
         state.perform(.saveService)
-        state.perform(.saveSong)
         state.fileQueue.async { DispatchQueue.main.async { taken.fulfill() }; gate.wait() }
         wait(for: [taken], timeout: 10)
         state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-21"))
-        state.perform(.loadSong(other))
         gate.signal()
         settle(state)
         XCTAssertTrue(state.hasUnsavedServiceChanges, "an edit made while the save was written stays unsaved")
-        XCTAssertNil(state.openSongFile, "a song prepared while the save was written is not the saved one")
+        state.perform(.setLines(sectionID: state.song.sections[0].id, lines: ["Edited invented line"]))
+        let (song, plan, file) = (state.song, state.program.plan, state.serviceFile)
+        state.fileQueue.suspend()
+        state.perform(.saveService)
+        state.perform(.saveSong)
+        state.perform(.loadSong(other))
+        state.perform(.openPlan(Plan(title: "Other Invented", items: []), songs: []))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(try library.songs().songs.map(\.song), [song], "the song asked for is written with its edits, not the one loaded later")
+        XCTAssertNil(state.openSongFile)
+        XCTAssertEqual(try library.plans().plans.map(\.plan), [plan], "the plan asked for is written, not the one opened later")
+        XCTAssertEqual(state.serviceFile, file, "the plan opened later keeps its own state")
     }
 
     /// S1c: a failed save keeps the unsaved changes and shows the same alert as before; asked before the service is replaced, it refuses that.
     func testAFailedSaveKeepsTheChangesAndRefusesTheReplacement() throws {
         let (state, library) = try stateWithLibrary(), controller = MainWindowController(state: state)
-        // Visible, so the controller shows the save's alert as a sheet instead of a modal alert that would wait for a click.
         controller.window?.orderFront(nil)
         try XCTSkipUnless(controller.window?.isVisible == true, "the alert would wait for a click")
         addTeardownBlock { controller.window?.attachedSheet.map { controller.window?.endSheet($0) }; controller.close() }
