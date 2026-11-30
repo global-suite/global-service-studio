@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import GSSCore
 import GSSLibrary
+import os
 import UniformTypeIdentifiers
 
 /// The two modes of the main window.
@@ -210,15 +211,17 @@ public typealias ScreenID = UInt32
     /// The order of the background choices whose file is decoded or checked off the main actor.
     private let backgroundChoices = Choices()
     /// The decoded cue images of the live item and the next one, by file (S1d): each is decoded ahead on `fileQueue` as its own job and kept
-    /// while it is in that window, so a cue going live usually only reads memory (ADR 0012, rule 4). Memory: the decoded image cues of two items,
-    /// each up to about 33 MB (a 4K 16:9 image, see `BackgroundImageLoader.maxPixelSize`). A file replaced on disk at the same path can show
-    /// the image decoded before until it leaves the window.
+    /// while it is in that window, so a cue going live usually only reads memory (ADR 0012, rule 4). Memory: up to about 33 MB per decoded
+    /// image (4K 16:9, see `BackgroundImageLoader.maxPixelSize`), for every distinct cue image of the two items, so a song with a different
+    /// background per part holds one per part. A file replaced on disk at the same path can show the image decoded before until it leaves the window.
     private var cueImages: [URL: CGImage] = [:]
     /// The files of that window, and those of its cue images that failed or were missing, which decoding ahead skips until the library folder
     /// changes or media is imported; going live with their cue still tries them again.
     private var cueWindow: Set<URL> = [], failedCueImages: Set<URL> = []
     /// The images being decoded, with what waits for each, so a file is never decoded twice at once.
     private var decodingImages: [URL: [(CGImage?) -> Void]] = [:]
+    /// The window's files for the decodes ahead on `fileQueue`, which skip a file no longer in it.
+    private let wantedCueImages = OSAllocatedUnfairLock(initialState: Set<URL>())
 
     /// The images and videos of the library's Media folder, loaded when Live opens and after an import.
     @Published public private(set) var mediaFiles: [MediaFile] = []
@@ -676,21 +679,32 @@ public typealias ScreenID = UInt32
     /// Moves the window of cue images to the live item and the next one (S1d): releases the images that left it and decodes, one job each,
     /// those in it that are not decoded, being decoded or failed.
     private func prepareCueImages() {
-        let files = program.cueImageFiles(of: [liveItem, nextItem].compactMap { $0 }, library: libraryFolder)
-        cueWindow = Set(files)
+        let live = cuePosition.flatMap { $0.partBackground ?? $0.songBackground }
+        let files = program.cueImageFiles(of: [liveItem, nextItem].compactMap { $0 }, first: live, library: libraryFolder), window = Set(files)
+        cueWindow = window
+        wantedCueImages.withLock { $0 = window }
         if cueImages.keys.contains(where: { !cueWindow.contains($0) }) { cueImages = cueImages.filter { cueWindow.contains($0.key) } }
         failedCueImages.formIntersection(cueWindow)
         for url in files where cueImages[url] == nil && !failedCueImages.contains(url) { decodeImage(url) }
     }
 
     /// Decodes an image on `fileQueue`, or joins the decode of it already running, and passes it to `then`, nil when it cannot be read;
-    /// an image of the window is kept, or marked failed.
-    private func decodeImage(_ url: URL, then: @escaping (CGImage?) -> Void = { _ in }) {
-        guard decodingImages[url] == nil else { decodingImages[url]?.append(then); return }
-        decodingImages[url] = [then]
-        readFiles({ BackgroundImageLoader.image(at: url) }) { [weak self] read in
+    /// an image of the window is kept, or marked failed. A decode ahead, without `then`, is skipped when its file left the window before its
+    /// turn, so it never delays the live cue's; what joined it, or the window that took it back, decodes it again.
+    private func decodeImage(_ url: URL, then: ((CGImage?) -> Void)? = nil) {
+        guard decodingImages[url] == nil else { if let then { decodingImages[url]?.append(then) }; return }
+        decodingImages[url] = then.map { [$0] } ?? []
+        let wanted = then == nil ? wantedCueImages : nil
+        readFiles({ () -> (skipped: Bool, image: CGImage?) in
+            guard wanted?.withLock({ $0.contains(url) }) ?? true else { return (true, nil) }
+            return (false, BackgroundImageLoader.image(at: url))
+        }) { [weak self] read in
             guard let self, let waiting = self.decodingImages.removeValue(forKey: url) else { return }
-            let image = try? read.get()
+            let (skipped, image) = (try? read.get()) ?? (false, nil)
+            if skipped {
+                if waiting.isEmpty, self.cueWindow.contains(url) { self.decodeImage(url) }
+                return waiting.forEach { self.decodeImage(url, then: $0) }
+            }
             if self.cueWindow.contains(url) { if let image { self.cueImages[url] = image } else { self.failedCueImages.insert(url) } }
             waiting.forEach { $0(image) }
         }

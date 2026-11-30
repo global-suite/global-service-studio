@@ -33,11 +33,14 @@ extension Program {
                                partBackground: song.backgrounds?.sections?[section])
     }
 
-    /// The library files of the image cues of some plan items' songs, the song default and every part's, in the items' order.
-    func cueImageFiles(of items: [Int], library: URL) -> [URL] {
+    /// The library files of the image cues of some plan items' songs, each once, in the order they are decoded ahead: `first`, then each item's
+    /// song default and its parts' by section id.
+    func cueImageFiles(of items: [Int], first: ThemeBackground?, library: URL) -> [URL] {
         let backgrounds = items.compactMap { plan.items[$0].kind == .song ? plan.items[$0].song.flatMap { songs[$0] }?.backgrounds : nil }
-        return backgrounds.flatMap { [$0.defaultBackground].compactMap { $0 } + ($0.sections ?? [:]).sorted { $0.key < $1.key }.map(\.value) }
+        var seen = Set<URL>()
+        return ([first].compactMap { $0 } + backgrounds.flatMap { [$0.defaultBackground].compactMap { $0 } + ($0.sections ?? [:]).sorted { $0.key < $1.key }.map(\.value) })
             .compactMap { cue in if case .image(let url)? = Background(cue: cue, library: library) { return url } else { return nil } }
+            .filter { seen.insert($0).inserted }
     }
 }
 

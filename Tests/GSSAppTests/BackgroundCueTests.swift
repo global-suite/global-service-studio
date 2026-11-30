@@ -226,6 +226,40 @@ import XCTest
         XCTAssertEqual(state.backgroundImage?.width, 4, "the window moving again never decoded the file again")
     }
 
+    /// S1d: a decode ahead whose item left the window before its turn is skipped, so it never delays the live cue's image; an operator's choice
+    /// that joined it is still decoded.
+    func testADecodeAheadWhoseItemLeftTheWindowIsSkipped() throws {
+        let state = AppState(), names = ["a", "b", "c", "d"]
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let images = try names.map { try png("\($0).png") }, larger = try Data(contentsOf: png("larger.png", width: 8))
+        let songs = names.map { song("Song \($0) Invented", SongBackgrounds(defaultBackground: media(.image, "Media/\($0).png"))) }
+        state.fileQueue.suspend()
+        state.perform(.openPlan(Plan(title: "Invented", items: zip(names, songs).map { PlanItem(id: $0, kind: .song, song: $1.id) }), songs: songs))
+        state.perform(.goToSlide(state.program.range(of: 0).lowerBound))
+        state.perform(.goToSlide(state.program.range(of: 2).lowerBound))
+        // A decode of a.png that runs after this reads the larger image.
+        state.fileQueue.async { try? larger.write(to: images[0]) }
+        state.perform(.setBackground(.image(images[0])))
+        state.fileQueue.resume()
+        settle(state)
+        settle(state)
+        XCTAssertEqual(state.background, .image(images[0]))
+        XCTAssertEqual(state.backgroundImage?.width, 8, "a.png was not decoded ahead once its item left the window, only for the choice")
+    }
+
+    /// S1d: the live slide's cue image is decoded ahead first, then the rest of the live item's, then the next item's, each once.
+    func testTheLiveCueImageIsDecodedAheadFirst() {
+        let morning = song("Morning Invented", SongBackgrounds(defaultBackground: media(.image, "Media/a.png"),
+                                                               sections: ["v1": media(.image, "Media/b.png"), "c": media(.image, "Media/c.png")]))
+        let evening = song("Evening Invented", SongBackgrounds(defaultBackground: media(.image, "Media/a.png"), sections: ["c": media(.image, "Media/d.png")]))
+        let program = Program(plan: Plan(title: "Invented", items: [PlanItem(id: "morning", kind: .song, song: morning.id),
+                                                                    PlanItem(id: "evening", kind: .song, song: evening.id)]),
+                              songs: [morning.id: morning, evening.id: evening], mode: .separateSlides)
+        XCTAssertEqual(program.cueImageFiles(of: [0, 1], first: media(.image, "Media/c.png"), library: folder).map(\.lastPathComponent),
+                       ["c.png", "a.png", "b.png", "d.png"])
+    }
+
     /// S1d: choosing another library folder decodes ahead the cue images it holds.
     func testChoosingAnotherLibraryFolderDecodesItsCueImagesAhead() throws {
         let state = running(SongBackgrounds(defaultBackground: media(.image, "Media/a.png")))
