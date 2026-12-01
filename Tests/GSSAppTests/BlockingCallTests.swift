@@ -11,10 +11,12 @@ final class BlockingCallTests: XCTestCase {
         ("Library.open", #"Library\.open\("#),
         ("a semaphore wait", #"DispatchSemaphore|\.wait\("#),
         ("a queue's sync, such as fileQueue.sync", #"\.sync\s*[{(]"#),
+        ("a file opened for writing", #"FileHandle\(forWritingTo:"#),
     ]
 
     /// Each reviewed call: its file in `Sources/GSSApp`, the call, how many times it appears, and why it is there. The counts of a file and call add up.
     private let reviewed: [(file: String, call: String, count: Int, reason: String)] = [
+        ("Diagnostics.swift", "a file opened for writing", 1, "DiagnosticJournal.write appends an event on the journal's own queue (ADR 0014)"),
         ("AppState.swift", "Data(contentsOf:)", 5, "reads songs, presentations and services in readInOrder or loadService closures, on fileQueue"),
         ("AppState.swift", "Library.open", 8, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
         ("AppState.swift", "Library.open", 1, "chosenLibrary, run by loadPresentations and loadPlans on fileQueue and by loadMedia on mediaQueue"),

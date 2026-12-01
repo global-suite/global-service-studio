@@ -37,10 +37,12 @@ public final class MainThreadWatchdog: Sendable {
     private let interval: UInt64, threshold: UInt64
     private let queue = DispatchQueue(label: "GSS main thread watchdog", qos: .utility)
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
+    private let onStall: (@Sendable (MainThreadStall) -> Void)?
 
-    /// Pings the main thread every `interval` seconds and records answers slower than `threshold` seconds.
-    public init(interval: TimeInterval = 0.05, threshold: TimeInterval = 0.1) {
-        (self.interval, self.threshold) = (UInt64(interval * 1e9), UInt64(threshold * 1e9))
+    /// Pings the main thread every `interval` seconds and records answers slower than `threshold` seconds, also passing each to `onStall`,
+    /// outside the lock: on the watchdog's queue, or on the thread that calls `stop()`.
+    public init(interval: TimeInterval = 0.05, threshold: TimeInterval = 0.1, onStall: (@Sendable (MainThreadStall) -> Void)? = nil) {
+        (self.interval, self.threshold, self.onStall) = (UInt64(interval * 1e9), UInt64(threshold * 1e9), onStall)
     }
 
     deinit { state.withLockUnchecked { $0.timer }?.cancel() }
@@ -62,13 +64,15 @@ public final class MainThreadWatchdog: Sendable {
     /// Stops recording; the stalls stay readable. Called on the main thread, it counts as the answer to a ping still waiting.
     public func stop() {
         let now = Self.now(), onMain = Thread.isMainThread
+        var stall: MainThreadStall?
         let timer = state.withLockUnchecked { state -> DispatchSourceTimer? in
             if onMain, state.sent != nil, state.answer == nil { state.answer = now }
-            settle(&state)
+            stall = settle(&state)
             defer { (state.timer, state.sent) = (nil, nil) }
             return state.timer
         }
         timer?.cancel()
+        if let stall { onStall?(stall) }
     }
 
     /// Names what the app is doing, such as an operator action; stalls that begin while it is current carry it.
@@ -89,14 +93,16 @@ public final class MainThreadWatchdog: Sendable {
     /// On the watchdog queue: records a late answer, else waits for the ping, else sends a new one.
     private func tick() {
         let now = Self.now()
+        var stall: MainThreadStall?
         let ping = state.withLockUnchecked { state -> UInt64? in
             guard state.timer != nil else { return nil }
             if state.sent != nil, state.answer == nil { return nil }
-            settle(&state)
+            stall = settle(&state)
             state.ping += 1
             (state.sent, state.answer) = (now, nil)
             return state.ping
         }
+        if let stall { onStall?(stall) }
         if let ping { DispatchQueue.main.async { [weak self] in self?.answer(ping) } }
     }
 
@@ -109,10 +115,11 @@ public final class MainThreadWatchdog: Sendable {
     }
 
     /// Records the answered ping as a stall when it came later than the threshold, labelled by the activity current when the ping
-    /// became late.
-    private func settle(_ state: inout State) {
-        guard let sent = state.sent, let answer = state.answer, answer > sent, answer - sent > threshold else { return }
+    /// became late; returns it.
+    private func settle(_ state: inout State) -> MainThreadStall? {
+        guard let sent = state.sent, let answer = state.answer, answer > sent, answer - sent > threshold else { return nil }
         state.stalls.append(MainThreadStall(startSeconds: Double(sent - state.origin) / 1e9, durationMs: Double(answer - sent) / 1e6,
                                             activity: state.label(at: sent + threshold)))
+        return state.stalls.last
     }
 }
