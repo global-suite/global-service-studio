@@ -281,3 +281,6 @@
 /* Stage output: heading on a presentation slide; %1$@ is the presentation's title, %2$ld the slide's number, %3$ld the number of slides. */ "%1$@ · Slide %2$ld of %3$ld" = "%1$@ · Diapositiva %2$ld de %3$ld";
 /* Stage output: a presentation slide's number when it has no notes; %1$ld is the slide's number, %2$ld the number of slides. */ "Slide %1$ld of %2$ld" = "Diapositiva %1$ld de %2$ld";
 /* Stage output: hint under a presentation slide that has no speaker notes. */ "No notes" = "Sin notas";
+/* Menu title. */ "Help" = "Ayuda";
+/* Help menu: builds a zip with diagnostics in Downloads and shows it in Finder; nothing is sent. */ "Report a Problem…" = "Informar de un problema…";
+/* Alert title when the zip of Help > Report a Problem cannot be built. */ "The problem report could not be created." = "No se pudo crear el informe del problema.";
