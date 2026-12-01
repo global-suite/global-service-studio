@@ -262,10 +262,13 @@ public typealias ScreenID = UInt32
     let diagnostics: Diagnostics
     /// How deep `perform` is, so a command another command performs is journaled as part of the operator's one.
     private var performing = 0
+    /// Where the live position is recorded after every change on air, so a crash can resume it (ADR 0013, section 1).
+    let recovery: Recovery
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
-                diagnostics: Diagnostics = Diagnostics(folder: nil)) {
-        (self.indexURL, self.indexQueue, self.diagnostics) = (indexURL, indexQueue, diagnostics)
+                diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil)) {
+        (self.indexURL, self.indexQueue, self.diagnostics, self.recovery) = (indexURL, indexQueue, diagnostics, recovery)
+        recovery.previousRun { if $0.uncleanExit { diagnostics.record(DiagnosticEvent(name: "uncleanExit"), .app) } }
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
@@ -304,7 +307,7 @@ public typealias ScreenID = UInt32
         performing += 1
         let before = performing == 1 ? (index: programIndex, cleared: isCleared, outputs: outputsShown) : nil
         if before != nil { diagnostics.watchdog.setActivity(command.diagnosticName) }
-        defer { performing -= 1; if let before { journal(command, since: before) } }
+        defer { performing -= 1; if let before { journal(command, since: before); recordPosition() } }
         if endsFullScreenVideo(command) { stopFullScreen() }
         if isServiceLoading, dropsServiceLoad(command) { (serviceLoads, isServiceLoading) = (serviceLoads + 1, false) }
         switch command {
@@ -783,6 +786,7 @@ public typealias ScreenID = UInt32
         // A background chosen during a full-screen video waits for it to end.
         if fullScreenPlayer == nil { video?.start() }
         background = new
+        recordPosition()
     }
 
     /// The background a media file of the library shows as: the image, or the video muted and looping.
@@ -898,6 +902,7 @@ public typealias ScreenID = UInt32
             video.start()
             if self.isVideoPaused { self.isVideoPaused = false }
             self.fullScreenVideo = url
+            self.recordPosition()
         }
     }
 
@@ -922,6 +927,7 @@ public typealias ScreenID = UInt32
         if isVideoPaused { isVideoPaused = false }
         fullScreenVideo = nil
         backgroundVideo?.start()
+        recordPosition()
     }
 
     /// Lists the media of the library folder chosen last on `mediaQueue`; it runs again when a chosen folder opens, so the list follows the choice.
@@ -1086,6 +1092,15 @@ public typealias ScreenID = UInt32
     }
 
     private var outputsShown: [Bool] { [isAudienceOutputShown, isKeyOutputShown, isStageOutputShown] }
+
+    /// Hands what is on air to `recovery`, which writes it only when it changed.
+    private func recordPosition() {
+        let live = liveItem
+        recovery.record(LivePosition(plan: program.plan.id, serviceFile: serviceFile?.path, item: live.map { program.plan.items[$0].id },
+                                     slide: live.map { programIndex - program.range(of: $0).lowerBound }, cleared: isCleared, background: .init(background),
+                                     video: fullScreenVideo.map { .init(path: $0.path, paused: isVideoPaused, seconds: videoClock.elapsed) },
+                                     outputs: zip([OutputRole.audience, .key, .stage], outputsShown).filter(\.1).map(\.0)))
+    }
 
     /// Journals what an operator's command changed on air: a slide gone live by its item's kind and id, a clear, and an output shown, hidden,
     /// or lost with its display. Never a title or words.

@@ -29,6 +29,8 @@ final class BlockingCallTests: XCTestCase {
         ("LiveMeasurement.swift", "Library.open", 1, "inspect is a nonisolated helper run in a detached task"),
         ("ProblemReport.swift", "write(to:)", 1, "build writes system.txt; AppDelegate.reportProblem runs build on a global utility queue (ADR 0014)"),
         ("ProblemReport.swift", "a queue's sync, such as fileQueue.sync", 1, "build copies the journal on the journal's queue, from the same utility queue"),
+        ("Recovery.swift", "Data(contentsOf:)", 1, "Recovery.init reads the last position on the recovery store's own queue (ADR 0013)"),
+        ("Recovery.swift", "write(to:)", 1, "Recovery.write writes the position and the marker on the recovery store's own queue (ADR 0013)"),
         ("SongFile.swift", "Data(contentsOf:)", 1, "SongFile.open, run by the openSongFile command in a readInOrder closure, on fileQueue"),
     ]
 
