@@ -201,7 +201,8 @@ public typealias ScreenID = UInt32
     private var songLoads = 0, serviceLoads = 0
     /// Count presentation and plan lists, so a list that finishes after a newer one is dropped.
     private var presentationLoads = 0, planLoads = 0
-    /// The library's services and templates, for the File menu, listed off the main thread when the library opens and after a service is saved; nil until listed.
+    /// The library's services and templates, for the File menu, listed off the main thread when the library opens, after a service is saved and when a
+    /// service menu opens; nil until listed and once another folder is chosen, so the menus never offer the plans of another library.
     @Published private(set) var libraryPlans: PlanListing?
     /// The library folder chosen last that opened, set on `fileQueue`, where library reads and writes read it, so they follow a choice still opening (S1c, S1f).
     private let chosenFolder: OSAllocatedUnfairLock<URL>
@@ -379,6 +380,7 @@ public typealias ScreenID = UInt32
                     try opened.get()
                     self.settings?.libraryFolder = folder
                     self.libraryFolder = folder
+                    self.libraryPlans = nil
                     self.openLibraryIndex()
                     self.loadMedia()
                     self.retryCueImages()
@@ -1029,13 +1031,14 @@ public typealias ScreenID = UInt32
         }
     }
 
-    /// Reads the library's plans for `libraryPlans` like `loadPresentations`; a missing library or one that cannot be read lists none.
-    private func loadPlans() {
+    /// Reads the library's plans for `libraryPlans` like `loadPresentations`; a missing library lists none, and a read that fails keeps the last good list.
+    /// An unchanged list is not published again, so the menus are not rebuilt.
+    func loadPlans() {
         planLoads += 1
         let load = planLoads, chosen = chosenFolder
         readFiles({ try Self.chosenLibrary(chosen)?.plans() }) { [weak self] read in
-            guard let self, load == self.planLoads else { return }
-            self.libraryPlans = try? read.get()
+            guard let self, load == self.planLoads, case .success(let listed) = read else { return }
+            if listed?.plans != self.libraryPlans?.plans { self.libraryPlans = listed }
         }
     }
 

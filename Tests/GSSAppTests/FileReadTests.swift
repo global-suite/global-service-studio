@@ -520,24 +520,67 @@ extension XCTestCase {
         XCTAssertEqual(state.libraryPresentations.map(\.presentation), [deck])
     }
 
-    /// S1g: the service menus build from the plans listed off the main thread, never from the files while they open, and fill in after a save.
+    /// S1g: a service menu shows the plans already listed at once, without reading the files on the main thread, and fills in when the list arrives and after a save.
     func testTheServiceMenusShowTheListedPlansAndFillInAfterASave() throws {
         let (state, library) = try stateWithLibrary()
         try library.save(Plan(title: "Invented Template", items: []))
+        state.perform(.openLibraryIndex)
+        settle(state)
+        let menus = ServiceMenus(state: state)
+        try library.save(Plan(title: "Invented Service", date: "2026-11-15", items: []))
+        let entry = { (title: String, date: String) in String(format: Strings.text("%1$@ — %2$@"), title, ServiceDate.display(date) ?? "") }
+        state.fileQueue.suspend()
+        menus.menuNeedsUpdate(menus.templates)
+        menus.menuNeedsUpdate(menus.recent)
+        XCTAssertEqual(menus.templates.items.map(\.title), ["Invented Template"], "the list in memory, at once")
+        XCTAssertEqual(menus.recent.items.map(\.title), [Strings.text("None")], "nothing is read on the main thread")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(menus.recent.items.map(\.title), [entry("Invented Service", "2026-11-15")], "an open menu fills in when the list arrives")
+        state.perform(.setServiceInfo(title: "Saved Invented", date: "2026-11-16"))
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(menus.recent.items.map(\.title), [entry("Saved Invented", "2026-11-16"), entry("Invented Service", "2026-11-15")])
+        XCTAssertEqual(menus.templates.items.map(\.title), ["Invented Template"])
+    }
+
+    /// S1g: opening a service menu shows the list it has, then fills in with the plans on disk now.
+    func testOpeningAServiceMenuFillsInWithThePlansOnDiskNow() throws {
+        let (state, library) = try stateWithLibrary()
         try library.save(Plan(title: "Invented Service", date: "2026-11-15", items: []))
         state.perform(.openLibraryIndex)
         settle(state)
         let menus = ServiceMenus(state: state)
         for file in try FileManager.default.contentsOfDirectory(at: library.plansFolder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
-        let titles = { (menu: NSMenu) -> [String] in menus.menuNeedsUpdate(menu); return menu.items.map(\.title) }
-        let entry = { (title: String, date: String) in String(format: Strings.text("%1$@ — %2$@"), title, ServiceDate.display(date) ?? "") }
-        XCTAssertEqual(titles(menus.templates), ["Invented Template"], "the list in memory, not the files removed since")
-        XCTAssertEqual(titles(menus.recent), [entry("Invented Service", "2026-11-15")])
-        state.perform(.setServiceInfo(title: "Saved Invented", date: "2026-11-16"))
-        state.perform(.saveService)
-        settle(state, turns: 3)
-        XCTAssertEqual(menus.recent.items.map(\.title), [entry("Saved Invented", "2026-11-16")], "an open menu fills in when the list arrives")
-        XCTAssertEqual(menus.templates.items.map(\.title), [Strings.text("None")])
+        try library.save(Plan(title: "Invented Template Added", items: []))
+        menus.menuNeedsUpdate(menus.recent)
+        menus.menuNeedsUpdate(menus.templates)
+        settle(state)
+        XCTAssertEqual(menus.recent.items.map(\.title), [Strings.text("None")], "a service deleted by another app leaves the menu")
+        XCTAssertEqual(menus.templates.items.map(\.title), ["Invented Template Added"], "a template added by another app appears")
+    }
+
+    /// S1g: a list that cannot be read keeps the last good one, and the menus never offer the plans of the library chosen before.
+    func testTheServiceMenusKeepTheLastGoodListAndNeverShowAnotherLibrary() throws {
+        let (state, library) = try stateWithLibrary(), new = try Library.open(temporaryFolder())
+        try library.save(Plan(title: "Invented Template", items: []))
+        try new.save(Plan(title: "New Invented Template", items: []))
+        state.perform(.openLibraryIndex)
+        settle(state)
+        let menus = ServiceMenus(state: state), manifest = library.folder.appendingPathComponent("library.json"), saved = try Data(contentsOf: manifest)
+        try Data("not a library".utf8).write(to: manifest)
+        menus.menuNeedsUpdate(menus.templates)
+        settle(state)
+        XCTAssertEqual(menus.templates.items.map(\.title), ["Invented Template"], "a failed read keeps the last good list")
+        try saved.write(to: manifest)
+        let paused = state.$libraryFolder.dropFirst().sink { _ in state.fileQueue.suspend() }
+        state.perform(.chooseLibraryFolder(new.folder))
+        settle(state, turns: 1)
+        paused.cancel()
+        XCTAssertEqual(menus.templates.items.map(\.title), [Strings.text("None")], "the plans of the library chosen before leave once another is chosen")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(menus.templates.items.map(\.title), ["New Invented Template"])
     }
 
     /// S1g: media is listed on the media queue, from the folder chosen last; a list of the folder before is dropped.
@@ -587,6 +630,34 @@ extension XCTestCase {
             XCTAssertEqual(state.alert, AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text(reason)))
             XCTAssertEqual(state.song, opened)
         }
+    }
+
+    /// S1g: File > Open Song still reports the verses left out, and a newer song request drops an Open Song still being read.
+    func testOpenSongReportsSkippedVersesAndANewerSongRequestDropsIt() throws {
+        let (state, _) = try stateWithLibrary(), folder = temporaryFolder()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let xml = folder.appendingPathComponent("Field.xml"), text = folder.appendingPathComponent("Invented Evening.txt")
+        try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <song xmlns="http://openlyrics.info/namespace/2009/song" version="0.9">
+              <properties><titles><title>Invented Field</title></titles></properties>
+              <lyrics>
+                <verse name="v1" lang="en"><lines>Invented light<br/>Invented wind</lines></verse>
+                <verse name="v1" lang="es"><lines>Una sola línea inventada</lines></verse>
+              </lyrics>
+            </song>
+            """.utf8).write(to: xml)
+        try Data("Invented evening line".utf8).write(to: text)
+        state.perform(.openSongFile(xml))
+        settle(state)
+        XCTAssertEqual(state.song.title, "Invented Field")
+        XCTAssertEqual(state.alert, SongFile.skippedAlert([OpenLyricsImporter.SkippedVerse(name: "v1", language: "es", reason: .lineCountMismatch)]))
+        state.fileQueue.suspend()
+        state.perform(.openSongFile(text))
+        state.perform(.loadSong(hymn))
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.song, hymn, "the song asked for last wins")
     }
 
     /// Waits for one turn of the main queue.

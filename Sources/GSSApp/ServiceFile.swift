@@ -34,7 +34,8 @@ enum ServiceFile {
 }
 
 /// The New Service from Template submenu, listing the library's templates by title, and the Open Recent Service submenu, built from the plans
-/// `AppState` lists off the main thread (ADR 0012, rule 3): each shows the list it has when it opens and fills in when a newer one arrives.
+/// `AppState` lists off the main thread (ADR 0012, rule 3): each shows the list it has when it opens, asks for the plans on disk now, and fills in when
+/// a newer list arrives.
 @MainActor final class ServiceMenus: NSObject, NSMenuDelegate {
     let state: AppState, templates = NSMenu(), recent = NSMenu()
     private var subscription: AnyCancellable?
@@ -48,7 +49,10 @@ enum ServiceFile {
         }
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { fill(menu, state.libraryPlans) }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        fill(menu, state.libraryPlans)
+        state.loadPlans()
+    }
 
     private func fill(_ menu: NSMenu, _ listing: PlanListing?) {
         let isRecent = menu === recent
