@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import GSSCore
+import GSSLibrary
 import os
 import XCTest
 @testable import GSSApp
@@ -97,6 +98,23 @@ import XCTest
         RunLoop.main.run(until: Date().addingTimeInterval(2.5))
         XCTAssertGreaterThan(try XCTUnwrap(written(recovery).video).seconds, 1, "recorded while it plays, without a command")
         state.perform(.stopVideo)
+    }
+
+    /// B1: the record follows the service file, set after the plan when a service opens and alone when a new service is saved.
+    func testOpeningOrSavingAServiceRecordsItsFile() throws {
+        _ = TestHome.folder
+        let recovery = Recovery(folder: temporaryFolder()), state = AppState(recovery: recovery), folder = temporaryFolder()
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let library = try Library.open(folder)
+        let a = Plan(title: "Invented A", items: [PlanItem(id: "a1", kind: .item, title: "A")]), b = Plan(title: "Invented B", items: [PlanItem(id: "b1", kind: .item, title: "B")])
+        let (fileA, fileB) = (try library.save(a), try library.save(b))
+        [AppCommand.openService(fileA), .openService(fileB)].forEach { state.perform($0); settle(state) }
+        var position = try written(recovery)
+        XCTAssertEqual([position.plan.uuidString, position.serviceFile], [b.id.uuidString, fileB.path])
+        [AppCommand.newService, .saveService].forEach { state.perform($0); settle(state) }
+        position = try written(recovery)
+        XCTAssertEqual(position.serviceFile, try XCTUnwrap(state.serviceFile).path)
     }
 
     func testAnEqualPositionIsNotWrittenAgain() throws {

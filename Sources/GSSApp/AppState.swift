@@ -212,7 +212,7 @@ public typealias ScreenID = UInt32
     private var songBackgroundChoices: [String: Int] = [:]
 
     /// The file the service was opened from or saved to; nil for a service never saved.
-    @Published public private(set) var serviceFile: URL?
+    @Published public private(set) var serviceFile: URL? { didSet { recordPosition() } }
     /// Whether the plan changed since the service was opened, started or saved.
     @Published public private(set) var hasUnsavedServiceChanges = false
     /// The plan item Prepare edits instead of the prepared song; nil shows the song builder.
