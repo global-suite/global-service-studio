@@ -37,3 +37,7 @@ jobs:
 
       - name: Test
         run: swift test
+
+      # ADR 0012, "Enforcement": the suite again, with Thread Sanitizer.
+      - name: Test with Thread Sanitizer
+        run: swift test --sanitize=thread
