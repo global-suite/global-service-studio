@@ -1,3 +1,4 @@
+import AppKit
 import GSSCore
 import GSSLibrary
 import os
@@ -498,6 +499,108 @@ extension XCTestCase {
         XCTAssertEqual(state.program.slides.map(\.slide.lines), [["Invented line"]], "the plan is resolved in the new folder, not through the old index")
         XCTAssertEqual(state.song, hymn)
         XCTAssertNil(state.alert)
+    }
+
+    /// S1g: presentations are listed on the file queue and applied on the main actor; nothing is read on the main thread.
+    func testPresentationsAreListedOnTheFileQueue() throws {
+        _ = TestHome.folder
+        let index = DispatchQueue(label: "FileReadTests index"), state = AppState(settings: nil, indexQueue: index), folder = temporaryFolder()
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        let text = PresentationElement(id: "t", kind: .text, slot: "lyrics", text: ["en": "Invented title"])
+        let deck = Presentation(title: "Invented Deck", slides: [PresentationSlide(id: "s1", elements: [text])])
+        try Library.open(folder).save(deck)
+        state.fileQueue.suspend()
+        state.perform(.openLibraryIndex)
+        index.sync {}
+        mainTurn()
+        XCTAssertEqual(state.libraryPresentations, [], "nothing is listed until the file queue runs")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.libraryPresentations.map(\.presentation), [deck])
+    }
+
+    /// S1g: the service menus build from the plans listed off the main thread, never from the files while they open, and fill in after a save.
+    func testTheServiceMenusShowTheListedPlansAndFillInAfterASave() throws {
+        let (state, library) = try stateWithLibrary()
+        try library.save(Plan(title: "Invented Template", items: []))
+        try library.save(Plan(title: "Invented Service", date: "2026-11-15", items: []))
+        state.perform(.openLibraryIndex)
+        settle(state)
+        let menus = ServiceMenus(state: state)
+        for file in try FileManager.default.contentsOfDirectory(at: library.plansFolder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
+        let titles = { (menu: NSMenu) -> [String] in menus.menuNeedsUpdate(menu); return menu.items.map(\.title) }
+        let entry = { (title: String, date: String) in String(format: Strings.text("%1$@ — %2$@"), title, ServiceDate.display(date) ?? "") }
+        XCTAssertEqual(titles(menus.templates), ["Invented Template"], "the list in memory, not the files removed since")
+        XCTAssertEqual(titles(menus.recent), [entry("Invented Service", "2026-11-15")])
+        state.perform(.setServiceInfo(title: "Saved Invented", date: "2026-11-16"))
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(menus.recent.items.map(\.title), [entry("Saved Invented", "2026-11-16")], "an open menu fills in when the list arrives")
+        XCTAssertEqual(menus.templates.items.map(\.title), [Strings.text("None")])
+    }
+
+    /// S1g: media is listed on the media queue, from the folder chosen last; a list of the folder before is dropped.
+    func testTheMediaListFollowsTheFolderChosenLast() throws {
+        let (state, old) = try stateWithLibrary(), new = temporaryFolder()
+        settleMedia(state)
+        for (library, name) in [(old, "Old.mov"), (try Library.open(new), "New.mov")] {
+            let media = library.folder.appendingPathComponent("Media")
+            try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+            try Data([0, 0, 0, 1]).write(to: media.appendingPathComponent(name))
+        }
+        state.mediaQueue.suspend()
+        state.perform(.loadMedia)
+        mainTurn()
+        XCTAssertEqual(state.mediaFiles, [], "nothing is listed until the media queue runs")
+        state.mediaQueue.resume()
+        settleMedia(state)
+        XCTAssertEqual(state.mediaFiles.map(\.path), ["Media/Old.mov"])
+        state.fileQueue.suspend()
+        state.perform(.chooseLibraryFolder(new))
+        state.perform(.loadMedia)
+        state.fileQueue.resume()
+        settle(state)
+        settleMedia(state)
+        XCTAssertEqual(state.mediaFiles.map(\.path), ["Media/New.mov"])
+    }
+
+    /// S1g: File > Open Song reads and imports the file on the file queue, and a file that cannot be opened shows the same alert as before.
+    func testOpenSongReadsTheFileOnTheFileQueueAndReportsTheSameAlert() throws {
+        let (state, _) = try stateWithLibrary(), folder = temporaryFolder(), sample = state.song
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("Invented Morning.txt"), empty = folder.appendingPathComponent("Empty.txt")
+        try Data("Invented first line\nInvented second line".utf8).write(to: file)
+        try Data().write(to: empty)
+        state.fileQueue.suspend()
+        state.perform(.openSongFile(file))
+        XCTAssertEqual(state.song, sample, "nothing is read until the file queue runs")
+        state.fileQueue.resume()
+        settle(state)
+        XCTAssertEqual(state.song.title, "Invented Morning")
+        XCTAssertEqual(state.slides.flatMap(\.lines), ["Invented first line", "Invented second line"])
+        XCTAssertNil(state.alert)
+        let opened = state.song
+        for (url, reason) in [(folder.appendingPathComponent("Missing.txt"), "This file could not be read."), (empty, "This file has no lyrics.")] {
+            state.perform(.openSongFile(url))
+            settle(state)
+            XCTAssertEqual(state.alert, AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text(reason)))
+            XCTAssertEqual(state.song, opened)
+        }
+    }
+
+    /// Waits for one turn of the main queue.
+    private func mainTurn() {
+        let turn = expectation(description: "main turn")
+        DispatchQueue.main.async { turn.fulfill() }
+        wait(for: [turn], timeout: 10)
+    }
+
+    /// Waits until the media lists asked for so far have run on the media queue and been applied on the main actor.
+    private func settleMedia(_ state: AppState) {
+        let listed = expectation(description: "media listed")
+        state.mediaQueue.async { DispatchQueue.main.async { listed.fulfill() } }
+        wait(for: [listed], timeout: 10)
     }
 
     /// A folder in the temporary directory, removed after the test.

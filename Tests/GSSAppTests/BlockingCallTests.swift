@@ -14,20 +14,18 @@ final class BlockingCallTests: XCTestCase {
     ]
 
     /// Each reviewed call: its file in `Sources/GSSApp`, the call, how many times it appears, and why it is there. The counts of a file and call add up.
-    /// "Known, on main" marks a call that runs on the main actor today, kept here so the test passes until issue #164 moves it.
     private let reviewed: [(file: String, call: String, count: Int, reason: String)] = [
         ("AppState.swift", "Data(contentsOf:)", 5, "reads songs, presentations and services in readInOrder or loadService closures, on fileQueue"),
         ("AppState.swift", "Library.open", 8, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
-        ("AppState.swift", "Library.open", 2, "loadMedia and importMedia, on mediaQueue"),
+        ("AppState.swift", "Library.open", 1, "chosenLibrary, run by loadPresentations and loadPlans on fileQueue and by loadMedia on mediaQueue"),
+        ("AppState.swift", "Library.open", 1, "importMedia, on mediaQueue"),
         ("AppState.swift", "Library.open", 1, "openLibraryIndex, on indexQueue"),
-        ("AppState.swift", "Library.open", 1, "known, on main: loadPresentations opens the library before it hands the listing to indexQueue"),
         ("AppState.swift", "a queue's sync, such as fileQueue.sync", 1, "importMedia waits for fileQueue from mediaQueue; no fileQueue job waits for mediaQueue"),
         ("AppState.swift", "a queue's sync, such as fileQueue.sync", 1,
          "on main by design: write(waiting:) is the Save of the modal question before a service is replaced or the app quits (S1c)"),
         ("LiveMeasurement.swift", "write(to:)", 1, "writes the report in a detached task, off the main actor"),
         ("LiveMeasurement.swift", "Library.open", 1, "inspect is a nonisolated helper run in a detached task"),
-        ("ServiceFile.swift", "Library.open", 1, "known, on main: ServiceMenus.menuNeedsUpdate lists the library's services when the menu opens"),
-        ("SongFile.swift", "Data(contentsOf:)", 1, "known, on main: File > Open Song reads the chosen file in the open panel's completion"),
+        ("SongFile.swift", "Data(contentsOf:)", 1, "SongFile.open, run by the openSongFile command in a readInOrder closure, on fileQueue"),
     ]
 
     func testKnownBlockingCallsAppearOnlyWhereReviewed() throws {
