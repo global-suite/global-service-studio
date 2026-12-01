@@ -299,3 +299,4 @@
 /* Resume banner after resuming: %@ is the name of the background image or video that is missing or unreadable. */ "The background “%@” could not be found or shown, so no background is on air." = "The background “%@” could not be found or shown, so no background is on air.";
 /* Resume banner after resuming: %@ is the name of the full-screen video that is missing or unreadable. */ "The video “%@” could not be found or played, so it stays off air." = "The video “%@” could not be found or played, so it stays off air.";
 /* Resume banner after resuming: %@ is an output, such as Audience Output, that was shown before and has no display chosen now. */ "%@ is not shown: no display is chosen for it." = "%@ is not shown: no display is chosen for it.";
+/* Resume banner: shown with a progress indicator while Resume Service reads the service and prepares its media. */ "Resuming the service…" = "Resuming the service…";

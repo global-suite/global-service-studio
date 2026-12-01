@@ -26,25 +26,40 @@ import XCTest
         LivePosition(plan: plan.id, serviceFile: file?.path, item: item, slide: slide, cleared: cleared, background: background, video: video, outputs: outputs)
     }
 
-    /// A launch, as the app does it, on the library in `folder` after a run that left `position` and, when `unclean`, its marker.
-    private func launch(_ folder: URL, after position: LivePosition?, unclean: Bool = true) throws -> AppState {
+    /// A launch, as the app does it, on the library in `folder` after a run that left `position` and, when `unclean`, its marker; `acting` runs before
+    /// the previous run is read.
+    private func launch(_ folder: URL, after position: LivePosition?, unclean: Bool = true, acting: AppCommand? = nil) throws -> AppState {
         let records = folder.appendingPathComponent("Recovery-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
         if unclean { try Data().write(to: records.appendingPathComponent("running")) }
         if let position { try JSONEncoder().encode(position).write(to: records.appendingPathComponent("position.json")) }
         _ = TestHome.folder
-        let state = AppState(recovery: Recovery(folder: records))
+        let state = AppState(diagnostics: Diagnostics(folder: records), recovery: Recovery(folder: records))
+        if let acting { state.perform(acting) }
         [AppCommand.chooseLibraryFolder(folder), .openLaunchService].forEach(state.perform)
         state.recovery.queue.sync {}
         settle(state)
         return state
     }
 
-    /// Resume Service, then waits until the restore is done.
-    private func resume(_ state: AppState) {
+    /// Resume Service, then `acting` once the service is read, and waits until the restore is done.
+    private func resume(_ state: AppState, acting: [AppCommand] = []) {
         state.perform(.resumeService)
+        if !acting.isEmpty { settle(state); acting.forEach(state.perform) }
         let done = expectation(description: "resumed"), subscription = state.$resumeProblems.first { $0 != nil }.sink { _ in done.fulfill() }
         withExtendedLifetime(subscription) { wait(for: [done], timeout: 10) }
+    }
+
+    /// The position on disk once the writes asked for so far are done.
+    private func recorded(_ state: AppState) throws -> LivePosition? {
+        state.recovery.queue.sync {}
+        return try? JSONDecoder().decode(LivePosition.self, from: Data(contentsOf: XCTUnwrap(state.recovery.positionFile)))
+    }
+
+    private func journal(_ state: AppState) throws -> String {
+        let journal = try XCTUnwrap(state.diagnostics.journal)
+        journal.queue.sync {}
+        return try String(contentsOf: journal.folder.appendingPathComponent("journal.jsonl"), encoding: .utf8)
     }
 
     /// The live item and slide within it, whether cleared, the background, whether the audience output shows and whether a full-screen video is on.
@@ -107,24 +122,93 @@ import XCTest
         }
     }
 
-    func testPuttingSomethingOnAirOrOpeningAnotherServiceWithdrawsTheOffer() throws {
-        let (folder, file) = try service()
-        for command in [AppCommand.goToSlide(0), .setBackground(.color("#112233")), .showAudienceOutput(true), .newService] {
-            let state = try launch(folder, after: position(file))
+    func testPuttingSomethingOnAirOrOpeningAnotherServiceWithdrawsTheOfferAndRecordsAgain() throws {
+        let (folder, file) = try service(), offered = position(file)
+        for command in [AppCommand.nextSlide, .previousSlide, .goToSlide(0), .setBackground(.color("#112233")), .playFullScreen(file), .showAudienceOutput(true),
+                        .showKeyOutput(true), .showStageOutput(true), .openService(file), .newService, .newServiceFromTemplate(file)] {
+            let state = try launch(folder, after: offered)
             [AppCommand.selectOutputScreen(7), .setMode(.live), .clearSlide].forEach(state.perform)
             XCTAssertNotNil(state.resumeOffer, "nothing went on air yet")
             state.perform(command)
             XCTAssertNil(state.resumeOffer, "\(command)")
+            XCTAssertNotEqual(try recorded(state), offered, "\(command)")
         }
     }
 
-    func testASlideTheOperatorPutsOnAirWhileTheVideoPreparesStopsTheRestore() throws {
-        let (folder, file) = try service(), state = try launch(folder, after: position(file, video: .init(path: try blackClip(in: folder).path, paused: true, seconds: 1)))
+    func testACommandThatRunsBeforeTheOfferArrivesWithdrawsIt() throws {
+        let (folder, file) = try service()
+        XCTAssertNil(try launch(folder, after: position(file), acting: .goToSlide(0)).resumeOffer)
+    }
+
+    func testTheOfferedPositionStaysOnDiskUntilChosenAndAnEmptyOneIsNotOffered() throws {
+        let (folder, file) = try service(), offered = position(file, outputs: [.audience]), state = try launch(folder, after: offered)
+        [AppCommand.selectOutputScreen(7), .setMode(.live), .clearSlide].forEach(state.perform)
+        XCTAssertEqual(try recorded(state), offered, "a second crash before choosing still offers it")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(state.recovery.markerFile).path), "the run is marked")
+        state.perform(.dismissResume)
+        XCTAssertNil(try XCTUnwrap(recorded(state)).item, "recorded again once dismissed")
+        XCTAssertNil(try launch(folder, after: position(file, item: nil, slide: nil)).resumeOffer, "nothing to restore")
+    }
+
+    func testAnotherPlanAtTheRecordedPathIsNotResumed() throws {
+        let (folder, file) = try service()
+        var other = position(file)
+        other.plan = UUID()
+        let state = try launch(folder, after: other), program = state.program
+        resume(state)
+        XCTAssertEqual(state.resumeProblems, [.serviceFile])
+        XCTAssertEqual(state.program, program)
+        XCTAssertEqual(onAir(state), ["nothing", "false", "none", "false", "false"])
+    }
+
+    func testResumeShowsEachOutputOnTheDisplayTheOutputMenuWouldChoose() throws {
+        let (folder, file) = try service(), screens = [900_001, 900_002, 900_003].map { ScreenInfo(id: $0, name: "Invented Display") }
+        var state = try launch(folder, after: position(file, outputs: [.audience, .key]))
+        state.chooseResumeDisplays(screens: screens, operatorScreen: 900_001)
+        resume(state)
+        XCTAssertEqual([state.outputScreen, state.keyOutputScreen], [900_002, 900_003])
+        XCTAssertEqual([state.isAudienceOutputShown, state.isKeyOutputShown, state.resumeProblems == []], [true, true, true])
+        state = try launch(folder, after: position(file, outputs: [.audience]))
+        state.chooseResumeDisplays(screens: Array(screens.prefix(1)), operatorScreen: 900_001)
+        resume(state)
+        XCTAssertEqual(state.resumeProblems, [.output(.audience)], "a single display")
+    }
+
+    func testMediaTheOperatorReplacesWhileTheRestorePreparesIsNotListed() throws {
+        let (folder, file) = try service(), film = try blackClip(in: folder)
+        var state = try launch(folder, after: position(file, background: .video(path: film.path)))
+        resume(state, acting: [.setBackground(.color("#112233"))])
+        XCTAssertEqual(state.resumeProblems, [])
+        XCTAssertEqual(state.background, .color("#112233"), "the operator's choice wins")
+        state = try launch(folder, after: position(file, video: .init(path: film.path, paused: true, seconds: 1)))
+        resume(state, acting: [.stopVideo])
+        XCTAssertEqual(state.resumeProblems, [])
+        XCTAssertNil(state.fullScreenVideo)
+    }
+
+    func testResumeShowsItIsResumingAndJournalsTheOutcomeByKindOnly() throws {
+        let (folder, file) = try service(), state = try launch(folder, after: position(file, outputs: [.key]))
         state.perform(.resumeService)
-        settle(state)
-        state.perform(.goToSlide(0))
-        RunLoop.main.run(until: Date().addingTimeInterval(1))
-        XCTAssertEqual(onAir(state), ["0/0", "false", "none", "false", "false"], "the restore stopped")
+        XCTAssertTrue(state.isResuming)
+        resume(state)
+        XCTAssertFalse(state.isResuming)
+        let journal = try journal(state)
+        XCTAssertTrue(journal.contains(#""activity":"output=1","name":"resumed""#), journal)
+        XCTAssertFalse(journal.contains(folder.lastPathComponent), "no path")
+    }
+
+    func testAnOperatorsSlideStopsTheRestoreSilentlyAndIsJournaled() throws {
+        let (folder, file) = try service()
+        for read in [false, true] {
+            let state = try launch(folder, after: position(file, video: .init(path: try blackClip(in: folder).path, paused: true, seconds: 1)))
+            state.perform(.resumeService)
+            if read { settle(state) }
+            state.perform(.goToSlide(0))
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            XCTAssertEqual(onAir(state), ["0/0", "false", "none", "false", "false"], "the restore stopped")
+            XCTAssertEqual([state.resumeProblems == nil, state.isResuming], [true, false])
+            XCTAssertTrue(try journal(state).contains(#""name":"resumeDropped""#))
+        }
     }
 
     func testTheLaunchLoadNeverOverwritesAResumedServiceAndAClearedSlideIsRestoredCleared() throws {

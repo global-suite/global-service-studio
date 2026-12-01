@@ -20,10 +20,12 @@ import XCTest
         return folder
     }
 
-    /// A state in `TestHome` recording in `folder`, with a plan of one song of three slides open.
+    /// A state in `TestHome` recording in `folder`, once the previous run is read (positions are not recorded before), with a plan of one song of three slides open.
     private func state(_ folder: URL) -> (AppState, Recovery) {
         _ = TestHome.folder
         let recovery = Recovery(folder: folder), state = AppState(settings: nil, recovery: recovery)
+        recovery.queue.sync {}
+        settle(state)
         state.perform(.openPlan(Plan(title: "Invented Service", items: [PlanItem(id: id, kind: .song, title: "Invented Hymn", song: hymn.id)]), songs: [hymn]))
         return (state, recovery)
     }

@@ -33,6 +33,21 @@ extension LivePosition.Media {
     }
 }
 
+extension LivePosition {
+    /// Whether nothing was on air: no slide, background, video or output, so there is nothing to resume.
+    var restoresNothing: Bool { item == nil && background == .none && video == nil && outputs.isEmpty }
+}
+
+extension LivePosition.Media {
+    /// The path of an image or video.
+    var file: String? {
+        switch self {
+        case .image(let path), .video(let path): return path
+        case .none, .color: return nil
+        }
+    }
+}
+
 extension Background {
     /// The background a recorded media layer showed.
     init(_ media: LivePosition.Media) {
