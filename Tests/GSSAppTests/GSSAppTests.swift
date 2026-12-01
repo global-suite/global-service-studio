@@ -609,6 +609,10 @@ import XCTest
         let state = AppState(), folder = libraryFolder(), sample = state.song
         state.perform(.chooseLibraryFolder(folder.appendingPathComponent("Missing")))
         settle(state)
+        // The chosen folder also lists its media on the media queue; let that finish before the folder is removed under it.
+        let listed = expectation(description: "media listed")
+        state.mediaQueue.async { DispatchQueue.main.async { listed.fulfill() } }
+        wait(for: [listed], timeout: 10)
         try FileManager.default.removeItem(at: folder)
         state.perform(.openMostRecentSong)
         settle(state)
