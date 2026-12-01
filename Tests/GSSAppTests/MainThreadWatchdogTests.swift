@@ -45,10 +45,12 @@ final class MainThreadWatchdogTests: XCTestCase {
         watchdog.start()
         defer { watchdog.stop() }
         spin(0.2)
+        watchdog.setActivity("block")
         Thread.sleep(forTimeInterval: 0.3)
-        let deadline = Date().addingTimeInterval(5)
-        while received.withLock({ $0.isEmpty }), Date() < deadline { spin(0.05) }
-        XCTAssertEqual(received.withLock { $0.count }, 1)
+        // Only stalls of the block count: a busy machine can stall the main thread during the warm-up too.
+        let block = { received.withLock { $0.filter { $0.activity == "block" } } }, deadline = Date().addingTimeInterval(5)
+        while block().isEmpty, Date() < deadline { spin(0.05) }
+        XCTAssertEqual(block().count, 1)
         XCTAssertEqual(watchdog.stalls, [])
     }
 
@@ -60,17 +62,33 @@ final class MainThreadWatchdogTests: XCTestCase {
         defer { watchdog.stop() }
         spin(0.2)
         watchdog.setActivity("block")
+        // Only reports of the block count: a busy machine can stall the main thread during the warm-up too.
+        let blockHangs = { hangs.withLock { $0.filter { $0.hang.activity == "block" } } }, blockStalls = { watchdog.stalls.filter { $0.activity == "block" } }
         let deadline = Date().addingTimeInterval(5)
-        while hangs.withLock({ $0.isEmpty }), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        while blockHangs().isEmpty, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
         Thread.sleep(forTimeInterval: 0.7)
-        let reported = hangs.withLock { $0 }
-        XCTAssertEqual(reported.map(\.hang.activity), ["block"])
-        XCTAssertEqual(reported.map(\.onMain), [false])
-        XCTAssertEqual(watchdog.stalls, [], "not answered yet")
-        while watchdog.stalls.isEmpty, Date() < deadline + 5 { spin(0.05) }
-        XCTAssertEqual(watchdog.stalls.map(\.activity), ["block"])
-        XCTAssertGreaterThanOrEqual(watchdog.stalls.first?.durationMs ?? 0, (reported.first?.hang.durationMs ?? 0) + 600)
-        XCTAssertEqual(hangs.withLock { $0.count }, 1)
+        let reported = blockHangs()
+        XCTAssertEqual(reported.count, 1)
+        XCTAssertEqual(hangs.withLock { $0.map(\.onMain) }.filter { $0 }, [], "never on the main thread")
+        XCTAssertEqual(blockStalls(), [], "not answered yet")
+        while blockStalls().isEmpty, Date() < deadline + 5 { spin(0.05) }
+        XCTAssertEqual(blockStalls().count, 1)
+        XCTAssertGreaterThanOrEqual(blockStalls().first?.durationMs ?? 0, (reported.first?.hang.durationMs ?? 0) + 600)
+        XCTAssertEqual(blockHangs().count, 1)
+    }
+
+    func testAnIdleMainThreadReportsNoHang() {
+        let hangs = OSAllocatedUnfairLock(initialState: 0)
+        let watchdog = MainThreadWatchdog(interval: 0.05, threshold: 0.1, hangThreshold: 0.3, onHang: { _ in hangs.withLock { $0 += 1 } })
+        watchdog.start()
+        defer { watchdog.stop() }
+        spin(0.8)
+        XCTAssertEqual(hangs.withLock { $0 }, 0)
+    }
+
+    /// A hang threshold below the stall threshold, even negative, becomes the stall threshold instead of trapping.
+    func testANegativeHangThresholdDoesNotTrap() {
+        _ = MainThreadWatchdog(interval: 0.05, threshold: 0.1, hangThreshold: -1)
     }
 
     func testIdleMainThreadRecordsNoStall() {

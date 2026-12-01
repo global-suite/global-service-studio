@@ -163,6 +163,15 @@ import XCTest
         let deadline = Date().addingTimeInterval(10)
         while state.isImportingMedia, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         XCTAssertEqual(try events(diagnostics).filter { $0.name == "failed" }.map(\.activity), ["Some files could not be added."])
+        XCTAssertEqual(state.alert?.title, Strings.text("Some files could not be added."), "the alert still shows")
+        XCTAssertTrue((1...3).allSatisfy { state.alert?.message.contains("\($0).png") ?? false }, "every refused file is listed")
+    }
+
+    /// A kind the app creates (the Add menu's, and songs) or GSSCore names is journaled as itself; a new one left out of the journal fails here.
+    func testEveryKindTheAppCreatesIsJournaledAsItself() {
+        for kind in PlanEditing.newKinds.map(\.kind) + [.song, .header, .item, .presentation, .media] {
+            XCTAssertEqual(DiagnosticEvent(live: PlanItem(id: UUID().uuidString, kind: kind), slide: 0).kind, kind.rawValue)
+        }
     }
 
     func testSavesOpensAndTheLibraryChoiceAreJournaledWithoutTitlesOrPaths() throws {
@@ -213,17 +222,17 @@ import XCTest
         defer { diagnostics.watchdog.stop() }
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         diagnostics.watchdog.setActivity("block")
-        // From here the main thread runs no queue or run loop, so no ping is answered; the journal is read through its own queue.
-        let deadline = Date().addingTimeInterval(5)
-        while try !events(diagnostics).contains(where: { $0.name == "hang" }), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        // From here the main thread runs no queue or run loop, so no ping is answered; the journal is read through its own queue. Only events
+        // of the block count: a busy machine can stall the main thread during the warm-up too.
+        let block = { try self.events(diagnostics).filter { $0.activity == "block" } }, deadline = Date().addingTimeInterval(5)
+        while try !block().contains(where: { $0.name == "hang" }), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
         Thread.sleep(forTimeInterval: 0.7)
-        let blocked = try events(diagnostics)
+        let blocked = try block()
         XCTAssertEqual(blocked.map(\.name), ["hang"], "one hang for the unanswered ping, and no stall before the answer")
-        XCTAssertEqual(blocked.first?.activity, "block")
         XCTAssertGreaterThanOrEqual(blocked.first?.ms ?? 0, 300)
-        while try !events(diagnostics).contains(where: { $0.name == "stall" }), Date() < deadline + 5 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        let stall = try XCTUnwrap(events(diagnostics).first { $0.name == "stall" })
-        XCTAssertEqual(stall.activity, "block")
+        while try !block().contains(where: { $0.name == "stall" }), Date() < deadline + 5 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        let stall = try XCTUnwrap(block().first { $0.name == "stall" })
+        XCTAssertEqual(try block().map(\.name), ["hang", "stall"])
         XCTAssertGreaterThanOrEqual(stall.ms ?? 0, (blocked.first?.ms ?? 0) + 600, "the stall's full duration")
     }
 }

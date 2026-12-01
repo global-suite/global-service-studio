@@ -105,10 +105,13 @@ final class DiagnosticJournal: Sendable {
 }
 
 extension DiagnosticEvent {
+    /// The kinds the app creates: those of the Add menu, and songs, added from the library.
+    static let knownKinds = Set(PlanEditing.newKinds.map(\.kind) + [.song])
+
     /// A slide gone live. A service file written by hand or by another app can put words in an item's id or kind, so the id is kept only
-    /// when it is a UUID and the kind only when the app knows it, else `other`.
+    /// when it is a UUID and the kind only when the app creates it, else `other`.
     init(live item: PlanItem, slide: Int) {
-        let kind = [PlanItemKind.header, .song, .presentation, .media, .item].contains(item.kind) ? item.kind.rawValue : "other"
+        let kind = Self.knownKinds.contains(item.kind) ? item.kind.rawValue : "other"
         self.init(name: "live", kind: kind, item: UUID(uuidString: item.id) == nil ? nil : item.id, slide: slide)
     }
 }

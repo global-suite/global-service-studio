@@ -47,11 +47,11 @@ public final class MainThreadWatchdog: Sendable {
 
     /// Pings the main thread every `interval` seconds and records answers slower than `threshold` seconds in `stalls`; given `onStall`, it
     /// passes each to it instead and keeps none, so a watchdog that runs all session does not grow. `onStall` runs outside the lock, on the
-    /// watchdog's queue or on the thread that calls `stop()`. A ping still unanswered after `hangThreshold` seconds goes to `onHang` once, on
-    /// the watchdog's queue, with the time waited so far, so a main thread that never recovers still leaves a record.
+    /// watchdog's queue or on the thread that calls `stop()`. A ping still unanswered after `hangThreshold` seconds, never less than `threshold`,
+    /// goes to `onHang` once, on the watchdog's queue, with the time waited so far, so a main thread that never recovers still leaves a record.
     public init(interval: TimeInterval = 0.05, threshold: TimeInterval = 0.1, hangThreshold: TimeInterval = 2,
                 onStall: (@Sendable (MainThreadStall) -> Void)? = nil, onHang: (@Sendable (MainThreadStall) -> Void)? = nil) {
-        (self.interval, self.threshold, self.hangThreshold) = (UInt64(interval * 1e9), UInt64(threshold * 1e9), UInt64(hangThreshold * 1e9))
+        (self.interval, self.threshold, self.hangThreshold) = (UInt64(interval * 1e9), UInt64(threshold * 1e9), UInt64(max(hangThreshold, threshold) * 1e9))
         (self.onStall, self.onHang) = (onStall, onHang)
     }
 
