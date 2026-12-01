@@ -32,7 +32,12 @@ When a church reports "it froze during the second song", there is nothing to loo
 
 ### 4. Nothing leaves the Mac
 
-Logs stay in the system log and the journal in its folder; nothing is sent anywhere. Help > Report a Problem, which builds a zip of system facts, the journal and this app's recent crash reports for the operator to send, is the next step of this record and adds no network access.
+- Logs stay in the system log and the journal in its folder; nothing is sent anywhere, and the app has no network access for diagnostics.
+- **Help > Report a Problem** builds `GlobalServiceStudio-Report-<UTC time>.zip` in the Downloads folder, off the main thread, and shows it in Finder; the operator decides whether and how to send it. It holds:
+  - `system.txt`: the app's version, the macOS version, the architecture, the Mac's model, processors and memory, the size of each display and the preferred language. Never the Mac's name, the account's name or a path.
+  - the journal's files, copied as they are, between two events.
+  - the files macOS wrote for this app in `~/Library/Logs/DiagnosticReports` (crashes and hangs) in the last 30 days, copied unchanged. The system writes them, so they can hold the account's short name inside paths; the operator can open the zip before sending it.
+- A report that cannot be built is logged and journaled like any other failure and becomes an alert.
 
 ## Alternatives considered
 

@@ -7,6 +7,8 @@ import AppKit
         let text = { (key: String) in Strings.text(key) }, name = Strings.appName
         let windowMenu = submenu(text("Window"), [item(text("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"), item(text("Zoom"), #selector(NSWindow.performZoom(_:)))])
         NSApp.windowsMenu = windowMenu.submenu
+        let helpMenu = submenu(text("Help"), [item(text("Report a Problem…"), #selector(AppDelegate.reportProblem(_:)))])
+        NSApp.helpMenu = helpMenu.submenu
         let outputMenu = NSMenuItem(title: output.title, action: nil, keyEquivalent: "")
         outputMenu.submenu = output
         let menu = NSMenu()
@@ -35,6 +37,7 @@ import AppKit
             ]),
             outputMenu,
             windowMenu,
+            helpMenu,
         ].forEach(menu.addItem)
         return menu
     }

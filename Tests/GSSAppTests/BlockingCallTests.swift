@@ -27,6 +27,8 @@ final class BlockingCallTests: XCTestCase {
          "on main by design: write(waiting:) is the Save of the modal question before a service is replaced or the app quits (S1c)"),
         ("LiveMeasurement.swift", "write(to:)", 1, "writes the report in a detached task, off the main actor"),
         ("LiveMeasurement.swift", "Library.open", 1, "inspect is a nonisolated helper run in a detached task"),
+        ("ProblemReport.swift", "write(to:)", 1, "build writes system.txt; AppDelegate.reportProblem runs build on a global utility queue (ADR 0014)"),
+        ("ProblemReport.swift", "a queue's sync, such as fileQueue.sync", 1, "build copies the journal on the journal's queue, from the same utility queue"),
         ("SongFile.swift", "Data(contentsOf:)", 1, "SongFile.open, run by the openSongFile command in a readInOrder closure, on fileQueue"),
     ]
 

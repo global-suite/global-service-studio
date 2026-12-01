@@ -45,6 +45,25 @@ public enum GlobalServiceStudioApp {
 
     @objc func showSettings(_ sender: Any?) { settingsWindow.show() }
 
+    /// Help > Report a Problem: builds the report in Downloads off the main thread and shows it in Finder; nothing is sent (ADR 0014).
+    @objc func reportProblem(_ sender: Any?) {
+        let facts = ProblemReport.systemFacts(), diagnostics = diagnostics
+        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let report = Result { try ProblemReport.build(facts: facts, journal: diagnostics.journal, crashReports: ProblemReport.crashReports, into: downloads) }
+            Task { @MainActor in
+                switch report {
+                case .success(let zip): NSWorkspace.shared.activateFileViewerSelecting([zip])
+                case .failure(let error):
+                    diagnostics.failed("The problem report could not be created.", error, .app)
+                    let alert = NSAlert()
+                    (alert.messageText, alert.informativeText) = (Strings.text("The problem report could not be created."), error.localizedDescription)
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Asks to save unsaved changes to the service before quitting, then waits for every write already asked for, so none is lost:
