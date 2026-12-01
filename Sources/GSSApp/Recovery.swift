@@ -33,6 +33,21 @@ extension LivePosition.Media {
     }
 }
 
+extension Background {
+    /// The background a recorded media layer showed.
+    init(_ media: LivePosition.Media) {
+        switch media {
+        case .none: self = .none
+        case .color(let hex): self = .color(hex)
+        case .image(let path): self = .image(URL(fileURLWithPath: path))
+        case .video(let path): self = .video(URL(fileURLWithPath: path))
+        }
+    }
+}
+
+/// What a resume could not restore and left off air (ADR 0013, section 1), with the recorded path of a missing background or video.
+enum ResumeProblem: Equatable, Sendable { case serviceFile, item, slide, background(String), video(String), output(OutputRole) }
+
 /// The previous run, read at launch: whether it ended without a normal quit, and the last position it recorded.
 typealias PreviousRun = (uncleanExit: Bool, lastPosition: LivePosition?)
 

@@ -50,15 +50,15 @@ import Combine
         }
     }
 
-    /// Starts playing when the video goes live, with the clock and the end notification.
-    func start() {
+    /// Starts the clock and the end notification when the video goes live, and plays it unless `playing` is false (a resumed video stays paused).
+    func start(playing: Bool = true) {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { if time.seconds.isFinite { self?.onTime?(time.seconds) } }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.onEnd?() }
         }
-        player.play()
+        if playing { player.play() }
     }
 
     /// Moves to a position, clamped to the video.

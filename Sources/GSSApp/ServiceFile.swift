@@ -99,6 +99,8 @@ extension MainWindowController: NSOpenSavePanelDelegate {
     @objc func openRecentService(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? URL, mayReplaceService() { state.perform(.openService(url)) }
     }
+    /// The resume offer's Resume Service: the same questions as opening another service, then the resume (ADR 0013, section 1).
+    @objc func resumeService(_ sender: Any?) { if mayReplaceService() { state.perform(.resumeService) } }
     /// File > Save Service.
     @objc func saveService(_ sender: Any?) { state.perform(.saveService) }
 

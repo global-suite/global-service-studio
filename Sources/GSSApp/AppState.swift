@@ -119,6 +119,11 @@ public enum AppCommand: Equatable, Sendable {
     /// A file outside the library is imported first, off the main thread, into the song still prepared; a refused file is reported in `alert` and changes nothing.
     /// Nothing goes on air.
     case setSongBackground(section: String?, file: URL?)
+
+    /// Resume Service, the one action of the resume offer (ADR 0013, section 1): reads the recorded service file again and restores what is on air.
+    case resumeService
+    /// Hides the resume offer, or the list of what a resume could not restore; changes nothing else.
+    case dismissResume
 }
 
 /// A file of the library the list cannot show, with the localized reason.
@@ -266,11 +271,14 @@ public typealias ScreenID = UInt32
     let recovery: Recovery
     /// Records the position again every 2 seconds while a full-screen video plays, so a crash resumes it near where it was.
     private var positionTimer: Timer?
+    /// The position an unclean exit left, offered once per launch until resumed, dismissed, or something else goes on air (ADR 0013, section 1).
+    @Published private(set) var resumeOffer: LivePosition?
+    /// What the last resume could not restore, empty when it restored everything; nil before a resume and once dismissed.
+    @Published private(set) var resumeProblems: [ResumeProblem]?
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil)) {
         (self.indexURL, self.indexQueue, self.diagnostics, self.recovery) = (indexURL, indexQueue, diagnostics, recovery)
-        recovery.previousRun { if $0.uncleanExit { diagnostics.record(DiagnosticEvent(name: "uncleanExit"), .app) } }
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
@@ -279,6 +287,10 @@ public typealias ScreenID = UInt32
         (libraryFolder, chosenFolder) = (folder, OSAllocatedUnfairLock(initialState: folder))
         keyColor = settings?.keyColor ?? KeyColor.green.hex
         selectedPart = livePart
+        recovery.previousRun { [weak self] previous in
+            if previous.uncleanExit { diagnostics.record(DiagnosticEvent(name: "uncleanExit"), .app) }
+            if previous.uncleanExit, let position = previous.lastPosition { DispatchQueue.main.async { [weak self] in self?.resumeOffer = position } }
+        }
     }
 
     /// The part of the prepared song that holds the live slide, or -1 when it is not on air.
@@ -312,6 +324,7 @@ public typealias ScreenID = UInt32
         defer { performing -= 1; if let before { journal(command, since: before); recordPosition() } }
         if endsFullScreenVideo(command) { stopFullScreen() }
         if isServiceLoading, dropsServiceLoad(command) { (serviceLoads, isServiceLoading) = (serviceLoads + 1, false) }
+        if before != nil, resumeOffer != nil, withdrawsResumeOffer(command) { resumeOffer = nil }
         switch command {
         case .setMode(let mode): if mode != self.mode { self.mode = mode }
         case .nextSlide: goToSlide(programIndex + 1)
@@ -448,6 +461,8 @@ public typealias ScreenID = UInt32
         case .setVideoPosition(let seconds): seekFullScreen(to: seconds)
         case .stopVideo: stopFullScreen()
         case .setSongBackground(let section, let file): setSongBackground(section, file)
+        case .resumeService: resumeService()
+        case .dismissResume: (resumeOffer, resumeProblems) = (nil, nil)
         default: performService(command)
         }
     }
@@ -545,6 +560,15 @@ public typealias ScreenID = UInt32
         switch command {
         case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .stopVideo,
              .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem, .setPresentationScaling: return true
+        default: return false
+        }
+    }
+
+    /// Whether an operator's command puts something on air or opens another service, so the resume offer no longer matches.
+    private func withdrawsResumeOffer(_ command: AppCommand) -> Bool {
+        switch command {
+        case .nextSlide, .previousSlide, .goToSlide, .setBackground, .playFullScreen, .showAudienceOutput(true), .showKeyOutput(true), .showStageOutput(true),
+             .openService, .newService, .newServiceFromTemplate: return true
         default: return false
         }
     }
@@ -651,7 +675,8 @@ public typealias ScreenID = UInt32
     /// Reads a plan and its file with `read` and resolves it against the library, both off the main actor, then makes it the service;
     /// `unsaved` marks it as new work. A plan that cannot be read is reported in `alert`, and a result older than the newest service request is dropped.
     /// `read` gets the library folder chosen last, like writes, and the index is used only when it is that folder's (S1f).
-    private func loadService(unsaved: Bool = false, _ read: @escaping @Sendable (URL) throws -> (Plan, URL?)) {
+    /// `resuming` is told whether the service opened, and a plan that cannot be read is then not an alert.
+    private func loadService(unsaved: Bool = false, resuming: (@MainActor @Sendable (Bool) -> Void)? = nil, _ read: @escaping @Sendable (URL) throws -> (Plan, URL?)) {
         serviceLoads += 1
         let load = serviceLoads, chosen = chosenFolder, index = index
         isServiceLoading = true
@@ -664,12 +689,47 @@ public typealias ScreenID = UInt32
             guard let self, load == self.serviceLoads else { return }
             self.isServiceLoading = false
             switch read {
-            case .failure(let error): self.fail(english: "The service could not be opened.", Strings.text("This file is not a valid service file."), error)
+            case .failure(let error):
+                guard let resuming else { return self.fail(english: "The service could not be opened.", Strings.text("This file is not a valid service file."), error) }
+                self.diagnostics.failed("The service could not be opened.", error, .library); resuming(false)
             case .success(let (plan, file, resolved)):
                 self.startService(plan, file: file, resolved: resolved)
                 if unsaved { self.hasUnsavedServiceChanges = true }
+                resuming?(true)
             }
         }
+    }
+
+    /// Resume Service (ADR 0013, section 1): reads the recorded service file again and resolves it like Open Service, then restores the background and
+    /// the full-screen video, paused at its position, before the slide and the outputs; what no longer resolves stays off air and is listed in `resumeProblems`.
+    private func resumeService() {
+        guard let position = resumeOffer else { return }
+        resumeOffer = nil
+        guard let file = position.serviceFile.map(URL.init(fileURLWithPath:)) else { return resumeProblems = [.serviceFile] }
+        loadService(resuming: { [weak self] opened in
+            guard opened else { self?.resumeProblems = [.serviceFile]; return }
+            self?.setBackground(Background(position.background)) { [weak self] in
+                guard let video = position.video else { self?.restoreSlide(position); return }
+                self?.playFullScreen(URL(fileURLWithPath: video.path), pausedAt: video.seconds) { [weak self] in self?.restoreSlide(position) }
+            }
+        }) { _ in (try Plan.decode(from: Data(contentsOf: file)), file) }
+    }
+
+    /// Puts the recorded slide back on air, cleared if it was, and shows the recorded outputs whose display is chosen, once the media is prepared.
+    /// A slide the operator put on air meanwhile stops it.
+    private func restoreSlide(_ position: LivePosition) {
+        guard !isOnAir else { return }
+        var problems: [ResumeProblem] = []
+        switch position.background { case .image(let path), .video(let path): if LivePosition.Media(background) != position.background { problems.append(.background(path)) }; default: break }
+        if let video = position.video, fullScreenVideo?.path != video.path { problems.append(.video(video.path)) }
+        let item = program.plan.items.firstIndex { $0.id == position.item }, range = item.map(program.range(of:)) ?? 0..<0
+        if let slide = position.slide, (0..<range.count).contains(slide) { (programIndex, isCleared) = (range.lowerBound + slide, position.cleared); syncLiveIndex() }
+        else if position.item != nil { problems.append(item == nil ? .item : .slide) }
+        let shows: [OutputRole: AppCommand] = [.audience: .showAudienceOutput(true), .key: .showKeyOutput(true), .stage: .showStageOutput(true)]
+        position.outputs.compactMap { shows[$0] }.forEach(perform)
+        let shown = zip([OutputRole.audience, .key, .stage], outputsShown).filter(\.1).map(\.0)
+        resumeProblems = problems + position.outputs.filter { !shown.contains($0) }.map(ResumeProblem.output)
+        recordPosition()
     }
 
     /// Makes a plan the service with the songs and presentations the library holds, nothing on air, and reports each item whose song, arrangement or presentation is missing.
@@ -748,8 +808,9 @@ public typealias ScreenID = UInt32
     /// Validates a background and publishes it; invalid ones change nothing. An image is decoded, and a video checked, off the main actor
     /// (ADR 0012, rule 3), unless it is a cue image decoded ahead; each applies in the order of `Choices`, so the last valid choice wins.
     /// A video prepares once checked and is published once ready, in the same order: a newer choice still checked holds it, one applied drops it.
-    private func setBackground(_ new: Background) {
-        let choice = backgroundChoices.make()
+    /// `settled` runs once the choice is shown, dropped or invalid.
+    private func setBackground(_ new: Background, settled: (() -> Void)? = nil) {
+        let choice = backgroundChoices.make(settled: settled)
         switch new {
         case .none: apply(choice, new, image: nil)
         case .color(let hex): if let color = KeyColor(hex: hex) { apply(choice, .color(color.hex), image: nil) } else { backgroundChoices.fail(choice) }
@@ -872,37 +933,38 @@ public typealias ScreenID = UInt32
     }
 
     /// Checks a video off the main actor, then prepares it and plays it in place of any other, with the background paused;
-    /// a file that is not a playable video changes nothing.
-    private func playFullScreen(_ url: URL) {
-        let choice = fullScreenChoices.make()
+    /// a file that is not a playable video changes nothing. With `pausedAt`, it shows paused at that position instead; `settled` runs as `setBackground`'s.
+    private func playFullScreen(_ url: URL, pausedAt seconds: Double? = nil, settled: (() -> Void)? = nil) {
+        let choice = fullScreenChoices.make(settled: settled)
         Task { [weak self] in
             let playable = await BackgroundVideo.isPlayableVideo(at: url)
-            if playable { self?.prepareFullScreen(url, choice) } else { self?.fullScreenChoices.fail(choice) }
+            if playable { self?.prepareFullScreen(url, choice, seconds) } else { self?.fullScreenChoices.fail(choice) }
         }
     }
 
     /// Prepares a checked full-screen video, then plays it in the order of the choices or stops it once dropped; the video playing, chosen again, is kept.
-    private func prepareFullScreen(_ url: URL, _ choice: Int) {
+    private func prepareFullScreen(_ url: URL, _ choice: Int, _ seconds: Double?) {
         guard fullScreenPlayer?.url != url else { return fullScreenChoices.succeed(choice) { _ in } }
         let video = FullScreenVideo(url: url, audioOutputDeviceUID: settings?.audioOutputDeviceUID)
         video.prepare { [weak self] ready in
             guard ready else { video.stop(); self?.fullScreenChoices.fail(choice); return }
-            self?.fullScreenChoices.succeed(choice, self?.play(video, url) ?? { _ in video.stop() })
+            self?.fullScreenChoices.succeed(choice, self?.play(video, url, pausedAt: seconds) ?? { _ in video.stop() })
         }
     }
 
-    /// What to do with a prepared full-screen video once its choice is settled: play it in place of any other, with the background paused, or stop it.
-    private func play(_ video: FullScreenVideo, _ url: URL) -> (Bool) -> Void {
+    /// What to do with a prepared full-screen video once its choice is settled: play it, or show it paused at `seconds`, in place of any other, with the background paused, or stop it.
+    private func play(_ video: FullScreenVideo, _ url: URL, pausedAt seconds: Double? = nil) -> (Bool) -> Void {
         { [weak self] applies in
             guard let self, applies else { return video.stop() }
             self.fullScreenPlayer?.stop()
             self.fullScreenPlayer = video
             self.backgroundVideo?.player.pause()
-            (self.videoClock.elapsed, self.videoClock.duration) = (0, video.duration)
+            (self.videoClock.elapsed, self.videoClock.duration) = (min(max(seconds ?? 0, 0), video.duration), video.duration)
             video.onTime = { [weak self] in self?.videoClock.elapsed = $0 }
             video.onEnd = { [weak self, weak video] in if let video, self?.fullScreenPlayer === video { self?.endFullScreen() } }
-            video.start()
-            if self.isVideoPaused { self.isVideoPaused = false }
+            video.start(playing: seconds == nil)
+            if let seconds { video.seek(to: seconds) }
+            if self.isVideoPaused != (seconds != nil) { self.isVideoPaused = seconds != nil }
             self.fullScreenVideo = url
             self.recordPosition()
         }
@@ -1242,15 +1304,17 @@ public typealias ScreenID = UInt32
 /// once a newer one applied, so an older result never shows over a newer choice and an invalid newer choice never cancels a valid older one.
 @MainActor private final class Choices {
     private var latest = 0, applied = 0, failed: Set<Int> = [], waiting: (choice: Int, apply: (Bool) -> Void)?
+    private var settled: [Int: () -> Void] = [:]
 
-    /// Numbers a new choice.
-    func make() -> Int { latest += 1; return latest }
+    /// Numbers a new choice; `settled` runs once it applies, is dropped or fails.
+    func make(settled: (() -> Void)? = nil) -> Int { latest += 1; self.settled[latest] = settled; return latest }
     /// Whether a choice made after the last one applied is still checked or prepared.
     var isChecking: Bool { (applied + 1 ..< latest + 1).contains { !failed.contains($0) } }
 
     /// Calls `apply` once for a choice that is ready: with true now when every newer choice failed, later when the newer ones still
     /// checked fail, or with false once a newer one applied, so the caller releases what it prepared.
-    func succeed(_ choice: Int, _ apply: @escaping (Bool) -> Void) {
+    func succeed(_ choice: Int, _ handler: @escaping (Bool) -> Void) {
+        let apply = { [weak self] (applies: Bool) in handler(applies); self?.settled.removeValue(forKey: choice)?() }
         guard choice > applied, choice > waiting?.choice ?? 0 else { return apply(false) }
         let older = waiting, applies = (choice + 1 ..< latest + 1).allSatisfy(failed.contains)
         if applies { (applied, failed, waiting) = (latest, [], nil) } else { waiting = (choice, apply) }
@@ -1260,6 +1324,7 @@ public typealias ScreenID = UInt32
 
     /// Records a choice that failed its check or its preparation, which may let the waiting older one apply.
     func fail(_ choice: Int) {
+        defer { settled.removeValue(forKey: choice)?() }
         guard choice > applied else { return }
         failed.insert(choice)
         if let held = waiting { waiting = nil; succeed(held.choice, held.apply) }

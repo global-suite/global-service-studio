@@ -96,7 +96,8 @@ struct LiveMeasurementOptions: Equatable {
         }
         print(report.table)
         print("report: \(url.path)")
-        exit(0)
+        // A measurement is not a crash: remove the unclean-exit marker first, as a normal quit does (ADR 0013, section 1).
+        state.recovery.quit { exit(0) }
     }
 
     /// Shows the audience output on the display the Output menu would choose, and the key and stage outputs when a display is already chosen for them.
