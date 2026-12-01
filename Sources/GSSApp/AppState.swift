@@ -280,6 +280,8 @@ public typealias ScreenID = UInt32
     /// Whether the record on disk is kept as the previous run left it: from launch until the previous run is read without an offer, or until the
     /// offer is dismissed, withdrawn or resumed, so a second crash before the operator chooses still offers it. The unclean-exit marker is unchanged.
     private var holdsRecord = true
+    /// The background and full-screen choices a resume in progress made, which stopping it cancels.
+    private var resumeChoices: (background: Int?, video: Int?) = (nil, nil)
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil)) {
@@ -330,7 +332,7 @@ public typealias ScreenID = UInt32
         if before != nil { diagnostics.watchdog.setActivity(command.diagnosticName) }
         defer { performing -= 1; if let before { journal(command, since: before); recordPosition() } }
         if endsFullScreenVideo(command) { stopFullScreen() }
-        if before != nil, isResuming, stopsResume(command) { isResuming = false; diagnostics.record(DiagnosticEvent(name: "resumeDropped"), .app); releaseRecord() }
+        if before != nil, isResuming, stopsResume(command) { stopResume() }
         if isServiceLoading, dropsServiceLoad(command) { (serviceLoads, isServiceLoading) = (serviceLoads + 1, false) }
         if before != nil, withdrawsResumeOffer(command) {
             if resumeOffer != nil { resumeOffer = nil }
@@ -586,12 +588,26 @@ public typealias ScreenID = UInt32
         }
     }
 
-    /// Whether an operator's command stops a resume in progress: one that drops the service it reads, puts a slide on air or opens another service.
+    /// Whether an operator's command stops a resume in progress: one that changes what is on air (a slide, a clear, the background, the video or
+    /// an output), opens another service, or drops the service the resume reads.
     private func stopsResume(_ command: AppCommand) -> Bool {
         switch command {
-        case .nextSlide, .previousSlide, .goToSlide, .openService, .newService, .newServiceFromTemplate, .openLaunchService: return true
+        case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .toggleVideoPause, .seekVideo,
+             .setVideoPosition, .stopVideo, .showAudienceOutput, .showKeyOutput, .showStageOutput, .openService, .newService, .newServiceFromTemplate, .openLaunchService:
+            return true
         default: return isServiceLoading && dropsServiceLoad(command)
         }
+    }
+
+    /// Stops a resume for good, before the operator's command applies: its background and video never apply, nothing more is restored, and
+    /// positions are recorded again.
+    private func stopResume() {
+        let choices = resumeChoices
+        (isResuming, resumeChoices) = (false, (nil, nil))
+        if let choice = choices.background { backgroundChoices.cancel(choice) }
+        if let choice = choices.video { fullScreenChoices.cancel(choice) }
+        diagnostics.record(DiagnosticEvent(name: "resumeDropped"), .app)
+        releaseRecord()
     }
 
     /// Records positions again, from what is on air now.
@@ -738,11 +754,14 @@ public typealias ScreenID = UInt32
             guard let self, self.isResuming else { return }
             guard opened else { return self.finishResume([.serviceFile]) }
             self.setBackground(Background(position.background)) { [weak self] backgroundFailed in
-                guard let video = position.video else { self?.restoreSlide(position, backgroundFailed: backgroundFailed, videoFailed: false); return }
-                self?.playFullScreen(URL(fileURLWithPath: video.path), pausedAt: video.seconds) { [weak self] in
+                guard let self, self.isResuming else { return }
+                guard let video = position.video else { return self.restoreSlide(position, backgroundFailed: backgroundFailed, videoFailed: false) }
+                self.playFullScreen(URL(fileURLWithPath: video.path), pausedAt: video.seconds) { [weak self] in
                     self?.restoreSlide(position, backgroundFailed: backgroundFailed, videoFailed: $0)
                 }
+                if self.isResuming { self.resumeChoices.video = self.fullScreenChoices.latest }
             }
+            if self.isResuming { self.resumeChoices.background = self.backgroundChoices.latest }
         }) { _ in
             let plan = try Plan.decode(from: Data(contentsOf: file))
             guard plan.id == position.plan else { throw CocoaError(.fileReadCorruptFile) }
@@ -751,7 +770,7 @@ public typealias ScreenID = UInt32
     }
 
     /// Puts the recorded slide back on air, cleared if it was, and shows the recorded outputs whose display is chosen, once the media is prepared.
-    /// Media is listed only when the recorded choice itself failed, not when the operator replaced it meanwhile. A recorded item always has a slide.
+    /// Media is listed only when the recorded choice itself failed. A recorded item always has a slide.
     private func restoreSlide(_ position: LivePosition, backgroundFailed: Bool, videoFailed: Bool) {
         guard isResuming else { return }
         var problems: [ResumeProblem] = []
@@ -761,6 +780,8 @@ public typealias ScreenID = UInt32
         if let slide = position.slide, (0..<range.count).contains(slide) { (programIndex, isCleared) = (range.lowerBound + slide, position.cleared); syncLiveIndex() }
         else if position.item != nil { problems.append(item == nil ? .item : .slide) }
         let shows: [OutputRole: AppCommand] = [.audience: .showAudienceOutput(true), .key: .showKeyOutput(true), .stage: .showStageOutput(true)]
+        // The outputs are the resume's own last step, so showing them does not stop it.
+        (isResuming, resumeChoices) = (false, (nil, nil))
         position.outputs.compactMap { shows[$0] }.forEach(perform)
         let shown = zip([OutputRole.audience, .key, .stage], outputsShown).filter(\.1).map(\.0)
         finishResume(problems + position.outputs.filter { !shown.contains($0) }.map(ResumeProblem.output))
@@ -1347,8 +1368,9 @@ public typealias ScreenID = UInt32
 /// A valid result applies only when every choice made after it failed its check; it waits while a newer one is still checked and is dropped
 /// once a newer one applied, so an older result never shows over a newer choice and an invalid newer choice never cancels a valid older one.
 @MainActor private final class Choices {
-    private var latest = 0, applied = 0, failed: Set<Int> = [], waiting: (choice: Int, apply: (Bool) -> Void)?
-    private var settled: [Int: (Bool) -> Void] = [:]
+    private(set) var latest = 0
+    private var applied = 0, failed: Set<Int> = [], waiting: (choice: Int, apply: (Bool) -> Void)?
+    private var settled: [Int: (Bool) -> Void] = [:], cancelled: Set<Int> = []
 
     /// Numbers a new choice; `settled` runs once it applies or is dropped, with false, or fails, with true.
     func make(settled: ((Bool) -> Void)? = nil) -> Int { latest += 1; self.settled[latest] = settled; return latest }
@@ -1359,7 +1381,7 @@ public typealias ScreenID = UInt32
     /// checked fail, or with false once a newer one applied, so the caller releases what it prepared.
     func succeed(_ choice: Int, _ handler: @escaping (Bool) -> Void) {
         let apply = { [weak self] (applies: Bool) in handler(applies); self?.settled.removeValue(forKey: choice)?(false) }
-        guard choice > applied, choice > waiting?.choice ?? 0 else { return apply(false) }
+        guard choice > applied, choice > waiting?.choice ?? 0, !cancelled.contains(choice) else { return apply(false) }
         let older = waiting, applies = (choice + 1 ..< latest + 1).allSatisfy(failed.contains)
         if applies { (applied, failed, waiting) = (latest, [], nil) } else { waiting = (choice, apply) }
         older?.apply(false)
@@ -1372,6 +1394,13 @@ public typealias ScreenID = UInt32
         guard choice > applied else { return }
         failed.insert(choice)
         if let held = waiting { waiting = nil; succeed(held.choice, held.apply) }
+    }
+
+    /// Cancels a choice that has not applied: it never applies, like one that failed, and what it prepared is released.
+    func cancel(_ choice: Int) {
+        cancelled.insert(choice)
+        if waiting?.choice == choice, let held = waiting { waiting = nil; held.apply(false) }
+        fail(choice)
     }
 
     /// Drops every choice made so far, as the operator's stop does.

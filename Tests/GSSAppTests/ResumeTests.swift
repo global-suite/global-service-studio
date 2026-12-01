@@ -42,10 +42,9 @@ import XCTest
         return state
     }
 
-    /// Resume Service, then `acting` once the service is read, and waits until the restore is done.
-    private func resume(_ state: AppState, acting: [AppCommand] = []) {
+    /// Resume Service, then waits until the restore is done.
+    private func resume(_ state: AppState) {
         state.perform(.resumeService)
-        if !acting.isEmpty { settle(state); acting.forEach(state.perform) }
         let done = expectation(description: "resumed"), subscription = state.$resumeProblems.first { $0 != nil }.sink { _ in done.fulfill() }
         withExtendedLifetime(subscription) { wait(for: [done], timeout: 10) }
     }
@@ -174,16 +173,27 @@ import XCTest
         XCTAssertEqual(state.resumeProblems, [.output(.audience)], "a single display")
     }
 
-    func testMediaTheOperatorReplacesWhileTheRestorePreparesIsNotListed() throws {
+    /// Resume Service, then `command` once the service is read and while its media still prepares, then waits for what the restore would still do.
+    private func resumeThenAct(_ state: AppState, _ command: AppCommand) {
+        state.perform(.resumeService)
+        let read = Date(timeIntervalSinceNow: 10)
+        while state.isServiceLoading, Date() < read { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002)) }
+        XCTAssertTrue(state.isResuming, "media still preparing")
+        state.perform(command)
+        XCTAssertFalse(state.isResuming, "\(command) stops the restore")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+    }
+
+    func testAnOperatorsCommandWhileTheRestorePreparesItsMediaStopsItForGood() throws {
         let (folder, file) = try service(), film = try blackClip(in: folder)
-        var state = try launch(folder, after: position(file, background: .video(path: film.path)))
-        resume(state, acting: [.setBackground(.color("#112233"))])
-        XCTAssertEqual(state.resumeProblems, [])
-        XCTAssertEqual(state.background, .color("#112233"), "the operator's choice wins")
-        state = try launch(folder, after: position(file, video: .init(path: film.path, paused: true, seconds: 1)))
-        resume(state, acting: [.stopVideo])
-        XCTAssertEqual(state.resumeProblems, [])
-        XCTAssertNil(state.fullScreenVideo)
+        for command in [AppCommand.clearAll, .clearSlide, .setBackground(.color("#112233")), .stopVideo, .showAudienceOutput(false), .newService] {
+            let state = try launch(folder, after: position(file, video: .init(path: film.path, paused: true, seconds: 1)))
+            resumeThenAct(state, command)
+            XCTAssertEqual([state.liveItem == nil, state.fullScreenVideo == nil, state.resumeProblems == nil], [true, true, true], "\(command) is not undone")
+        }
+        let state = try launch(folder, after: position(file, background: .video(path: film.path)))
+        resumeThenAct(state, .goToSlide(0))
+        XCTAssertEqual(state.background, .none, "the recorded background never applies after the operator took over; the slide has no cue")
     }
 
     func testResumeShowsItIsResumingAndJournalsTheOutcomeByKindOnly() throws {
