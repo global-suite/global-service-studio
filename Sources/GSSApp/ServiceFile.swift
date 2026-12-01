@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import GSSLibrary
 
 /// The `YYYY-MM-DD` day of a service in the local time zone, and its display in the interface language.
@@ -32,14 +33,28 @@ enum ServiceFile {
     }
 }
 
-/// The New Service from Template submenu, listing the library's templates by title, and the Open Recent Service submenu, each time one opens.
-final class ServiceMenus: NSObject, NSMenuDelegate {
+/// The New Service from Template submenu, listing the library's templates by title, and the Open Recent Service submenu, built from the plans
+/// `AppState` lists off the main thread (ADR 0012, rule 3): each shows the list it has when it opens, asks for the plans on disk now, and fills in when
+/// a newer list arrives.
+@MainActor final class ServiceMenus: NSObject, NSMenuDelegate {
     let state: AppState, templates = NSMenu(), recent = NSMenu()
+    private var subscription: AnyCancellable?
 
-    init(state: AppState) { self.state = state }
+    init(state: AppState) {
+        self.state = state
+        super.init()
+        subscription = state.$libraryPlans.sink { [weak self] listing in
+            guard let self else { return }
+            for menu in [self.templates, self.recent] { self.fill(menu, listing) }
+        }
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        let listing = Library.exists(at: state.libraryFolder) ? try? Library.open(state.libraryFolder).plans() : nil
+        fill(menu, state.libraryPlans)
+        state.loadPlans()
+    }
+
+    private func fill(_ menu: NSMenu, _ listing: PlanListing?) {
         let isRecent = menu === recent
         let plans = isRecent ? listing.map { ServiceFile.recent($0) } ?? [] : listing?.templates ?? []
         menu.items = plans.map { stored in

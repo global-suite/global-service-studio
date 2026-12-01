@@ -61,6 +61,9 @@ public enum AppCommand: Equatable, Sendable {
     case setLibrarySearch(String)
     /// Opens a song file of the library; a file that cannot be read is reported in `alert`.
     case openLibrarySong(URL)
+    /// File > Open Song…: reads an OpenLyrics or plain text file off the main thread, after the reads and saves asked for before it, and makes it the prepared
+    /// song like `loadSong`; a file that cannot be opened, or the verses left out, are reported in `alert`. A newer song request drops it.
+    case openSongFile(URL)
     /// Sets the background of the media layer; a color that is not `#RRGGBB` or a file that is not a readable image or video is ignored.
     /// An image is decoded here, and a video prepared, before it shows.
     case setBackground(Background)
@@ -196,6 +199,11 @@ public typealias ScreenID = UInt32
     @Published public private(set) var isServiceLoading = false
     /// Count song and service requests, so a read that finishes after a newer request is dropped.
     private var songLoads = 0, serviceLoads = 0
+    /// Count presentation and plan lists, so a list that finishes after a newer one is dropped.
+    private var presentationLoads = 0, planLoads = 0
+    /// The library's services and templates, for the File menu, listed off the main thread when the library opens, after a service is saved and when a
+    /// service menu opens; nil until listed and once another folder is chosen, so the menus never offer the plans of another library.
+    @Published private(set) var libraryPlans: PlanListing?
     /// The library folder chosen last that opened, set on `fileQueue`, where library reads and writes read it, so they follow a choice still opening (S1c, S1f).
     private let chosenFolder: OSAllocatedUnfairLock<URL>
     /// Counts failed writes, so quitting knows whether the writes it waited for succeeded; other failures never count.
@@ -236,7 +244,7 @@ public typealias ScreenID = UInt32
     /// Whether files are being copied into the library.
     @Published public private(set) var isImportingMedia = false
     /// The serial queue media is listed and imported on, off the main thread.
-    private let mediaQueue = DispatchQueue(label: "GSS media")
+    let mediaQueue = DispatchQueue(label: "GSS media")
     /// Counts media lists, so a list that finishes after a newer one is dropped.
     private var mediaLoads = 0
 
@@ -372,7 +380,9 @@ public typealias ScreenID = UInt32
                     try opened.get()
                     self.settings?.libraryFolder = folder
                     self.libraryFolder = folder
+                    self.libraryPlans = nil
                     self.openLibraryIndex()
+                    self.loadMedia()
                     self.retryCueImages()
                 }
             }
@@ -400,6 +410,19 @@ public typealias ScreenID = UInt32
                     return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
                 }
                 self.open(song, from: url)
+            }
+        case .openSongFile(let url):
+            songLoads += 1
+            let load = songLoads
+            readInOrder({ try SongFile.open(url) }) { [weak self] read in
+                guard let self, load == self.songLoads else { return }
+                do {
+                    let opened = try read.get()
+                    self.perform(.loadSong(opened.song))
+                    if let skipped = SongFile.skippedAlert(opened.skipped) { self.alert = skipped }
+                } catch {
+                    self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: SongFile.message(for: error))
+                }
             }
         case .setBackground(let background): setBackground(background)
         case .clearBackground: setBackground(.none)
@@ -592,7 +615,9 @@ public typealias ScreenID = UInt32
     private func writeService(_ requested: Plan, waiting: Bool = false) {
         let plan = program.plan.id == requested.id ? program.plan : requested
         write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan) }) { [weak self] file in
-            guard let self, self.program.plan == plan else { return }
+            guard let self else { return }
+            self.loadPlans()
+            guard self.program.plan == plan else { return }
             (self.serviceFile, self.hasUnsavedServiceChanges) = (file, false)
         }
     }
@@ -890,11 +915,12 @@ public typealias ScreenID = UInt32
         backgroundVideo?.start()
     }
 
+    /// Lists the media of the library folder chosen last on `mediaQueue`; it runs again when a chosen folder opens, so the list follows the choice.
     private func loadMedia() {
         mediaLoads += 1
-        let load = mediaLoads, folder = libraryFolder
+        let load = mediaLoads, chosen = chosenFolder
         mediaQueue.async {
-            let listed = Library.exists(at: folder) ? (try? Library.open(folder).media()) ?? [] : []
+            let listed = (try? Self.chosenLibrary(chosen)?.media()) ?? []
             DispatchQueue.main.async { [weak self] in self?.showMedia(listed, load: load) }
         }
     }
@@ -967,6 +993,7 @@ public typealias ScreenID = UInt32
     /// Opens and reconciles the index off the main thread, then shows it on the main thread; until then the list is empty.
     private func openLibraryIndex() {
         loadPresentations()
+        loadPlans()
         libraryLoads += 1
         let load = libraryLoads, folder = libraryFolder
         (index, invalidFiles) = (nil, [])
@@ -993,17 +1020,32 @@ public typealias ScreenID = UInt32
         }
     }
 
-    /// Reads the library's presentation files off the main thread, on the index queue; a missing library or one that cannot be read lists none.
-    /// The library is opened here, so the queue only reads and never creates folders.
+    /// Reads the library's presentation files on `fileQueue`, in the folder chosen last; a missing library or one that cannot be read lists none.
     private func loadPresentations() {
-        let folder = libraryFolder, library = Library.exists(at: folder) ? try? Library.open(folder) : nil
-        indexQueue.async {
-            let listed = (try? library?.presentations().presentations) ?? []
-            DispatchQueue.main.async { [weak self] in
-                guard let self, folder == self.libraryFolder, listed != self.libraryPresentations else { return }
-                self.libraryPresentations = listed
-            }
+        presentationLoads += 1
+        let load = presentationLoads, chosen = chosenFolder
+        readFiles({ try Self.chosenLibrary(chosen)?.presentations().presentations ?? [] }) { [weak self] read in
+            guard let self, load == self.presentationLoads else { return }
+            let listed = (try? read.get()) ?? []
+            if listed != self.libraryPresentations { self.libraryPresentations = listed }
         }
+    }
+
+    /// Reads the library's plans for `libraryPlans` like `loadPresentations`; a missing library lists none, and a read that fails keeps the last good list.
+    /// An unchanged list is not published again, so the menus are not rebuilt.
+    func loadPlans() {
+        planLoads += 1
+        let load = planLoads, chosen = chosenFolder
+        readFiles({ try Self.chosenLibrary(chosen)?.plans() }) { [weak self] read in
+            guard let self, load == self.planLoads, case .success(let listed) = read else { return }
+            if listed?.plans != self.libraryPlans?.plans { self.libraryPlans = listed }
+        }
+    }
+
+    /// The library in the folder chosen last, off the main actor; nil when that folder is not a library, so listing never creates one.
+    private nonisolated static func chosenLibrary(_ chosen: OSAllocatedUnfairLock<URL>) throws -> Library? {
+        let folder = chosen.withLock { $0 }
+        return Library.exists(at: folder) ? try Library.open(folder) : nil
     }
 
     /// Lists the songs that match the search and, when asked, the problems; a failing index is reported.

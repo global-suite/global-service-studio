@@ -56,22 +56,13 @@ enum SongFile {
 }
 
 extension MainWindowController {
-    /// File > Open Song…: chooses an OpenLyrics or plain text file and makes it the current song; lists skipped verses.
+    /// File > Open Song…: chooses an OpenLyrics or plain text file and makes it the current song, read off the main thread; lists skipped verses.
     @objc func openSong(_ sender: Any?) {
         guard let window else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.plainText, .xml]
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return }
-            do {
-                let opened = try SongFile.open(url)
-                self.state.perform(.loadSong(opened.song))
-                if let skipped = SongFile.skippedAlert(opened.skipped) { self.show(skipped) }
-            } catch {
-                let alert = NSAlert()
-                (alert.messageText, alert.informativeText) = (Strings.text("The song could not be opened."), SongFile.message(for: error))
-                alert.beginSheetModal(for: window)
-            }
+            if response == .OK, let url = panel.url { self?.state.perform(.openSongFile(url)) }
         }
     }
 
