@@ -8,17 +8,28 @@ It is a developer mode, started with a launch argument. Its console output is in
 
 ## Build and run
 
-On the Intel 2017 MacBook Pro, from the repository root:
+The Intel 2017 MacBook Pro cannot build the app: it stays on macOS 13, whose newest Xcode has Swift 5.8, and the package needs Swift 6.1. Build an Intel copy on a Mac with Xcode 16 or later, from the repository root:
 
 ```bash
-swift build -c release --product GlobalServiceStudio
-
-# Run the built app with the measurement (3 rounds, one slide every 1.5 s)
-"$(swift build -c release --show-bin-path)/GlobalServiceStudio" --measure-live ~/Desktop/gss-live.json
-
-# Or build and run in one step
-swift run -c release GlobalServiceStudio --measure-live ~/Desktop/gss-live.json --rounds 5 --pace 1
+swift build -c release --arch x86_64 --product GlobalServiceStudio
+mkdir -p ~/Desktop/GSS-Intel
+cp -R "$(swift build -c release --arch x86_64 --show-bin-path)"/{GlobalServiceStudio,GlobalServiceStudio_GSSApp.bundle,GRDB_GRDB.bundle} ~/Desktop/GSS-Intel/
 ```
+
+Keep the two `.bundle` folders next to the program: they hold its translations and resources. Copy the `GSS-Intel` folder to the Intel Mac, for example by AirDrop, then run it there from Terminal:
+
+```bash
+# A copied program is marked as downloaded and unsigned; this lets macOS run it
+xattr -dr com.apple.quarantine ~/Desktop/GSS-Intel
+
+# 3 rounds, one slide every 1.5 s
+~/Desktop/GSS-Intel/GlobalServiceStudio --measure-live ~/Desktop/gss-live.json
+
+# Or with other values
+~/Desktop/GSS-Intel/GlobalServiceStudio --measure-live ~/Desktop/gss-live.json --rounds 5 --pace 1
+```
+
+On a Mac that can build, `swift run -c release GlobalServiceStudio --measure-live ~/Desktop/gss-live.json` builds and runs in one step.
 
 | Option | Meaning |
 |---|---|
