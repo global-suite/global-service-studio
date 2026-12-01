@@ -8,7 +8,7 @@ It is a developer tool, separate from the app. Its console output is in English 
 
 ## Build and run
 
-On the Intel 2017 MacBook Pro, from the repository root:
+The Intel 2017 MacBook Pro cannot build it (macOS 13's newest Xcode has Swift 5.8; the package needs 6.1). Build an Intel copy on a Mac with Xcode 16 or later with `swift build -c release --arch x86_64 --product GSSVideoBench`, copy the `GSSVideoBench` file from `$(swift build -c release --arch x86_64 --show-bin-path)` to the Intel Mac, run `xattr -d com.apple.quarantine GSSVideoBench` there, and use `./GSSVideoBench` in place of `swift run -c release GSSVideoBench` below. On a Mac that can build, from the repository root:
 
 ```bash
 swift build -c release --product GSSVideoBench
