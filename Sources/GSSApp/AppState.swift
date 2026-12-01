@@ -360,7 +360,7 @@ public typealias ScreenID = UInt32
                 do {
                     let deck = try read.get()
                     self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .presentation, title: deck.title, presentation: deck.id), position, presentations: [deck.id: deck])
-                } catch { self.fail("The presentation could not be opened.", Strings.text("This file could not be read."), error) }
+                } catch { self.fail(english: "The presentation could not be opened.", Strings.text("This file could not be read."), error) }
             }
         case .moveArrangementItem(let from, let to):
             editOrder { order in
@@ -417,7 +417,7 @@ public typealias ScreenID = UInt32
             let load = songLoads
             readInOrder({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
-                do { self.open(try read.get(), from: url) } catch { self.fail("The song could not be opened.", Strings.text("This file could not be read."), error) }
+                do { self.open(try read.get(), from: url) } catch { self.fail(english: "The song could not be opened.", Strings.text("This file could not be read."), error) }
             }
         case .openSongFile(let url):
             songLoads += 1
@@ -428,7 +428,7 @@ public typealias ScreenID = UInt32
                     let opened = try read.get()
                     self.perform(.loadSong(opened.song))
                     if let skipped = SongFile.skippedAlert(opened.skipped) { self.alert = skipped }
-                } catch { self.fail("The song could not be opened.", SongFile.message(for: error), error, .import) }
+                } catch { self.fail(english: "The song could not be opened.", SongFile.message(for: error), error, .import) }
             }
         case .setBackground(let background): setBackground(background)
         case .clearBackground: setBackground(.none)
@@ -561,7 +561,7 @@ public typealias ScreenID = UInt32
             guard let self else { return }
             do { apply(try written.get()) } catch {
                 self.writeFailures += 1
-                self.fail(title, message ?? Strings.libraryMessage(for: error), error)
+                self.fail(english: title, message ?? Strings.libraryMessage(for: error), error)
             }
         }
         // No job on `fileQueue` waits for the main thread, so waiting for it cannot deadlock.
@@ -659,7 +659,7 @@ public typealias ScreenID = UInt32
             guard let self, load == self.serviceLoads else { return }
             self.isServiceLoading = false
             switch read {
-            case .failure(let error): self.fail("The service could not be opened.", Strings.text("This file is not a valid service file."), error)
+            case .failure(let error): self.fail(english: "The service could not be opened.", Strings.text("This file is not a valid service file."), error)
             case .success(let (plan, file, resolved)):
                 self.startService(plan, file: file, resolved: resolved)
                 if unsaved { self.hasUnsavedServiceChanges = true }
@@ -693,7 +693,7 @@ public typealias ScreenID = UInt32
         readInOrder({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
             guard let self else { return }
             let song: Song
-            do { song = try read.get() } catch { return self.fail("The song could not be opened.", Strings.text("This file could not be read."), error) }
+            do { song = try read.get() } catch { return self.fail(english: "The song could not be opened.", Strings.text("This file could not be read."), error) }
             let count = self.program.plan.items.count
             self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .song, title: song.title, song: song.id), position, songs: [song.id: song])
             guard let after, position == .end, self.program.plan.items.count == count + 1, let item = self.program.plan.items.firstIndex(where: { $0.id == after }) else { return }
@@ -943,8 +943,11 @@ public typealias ScreenID = UInt32
         mediaQueue.async {
             // The folder chosen last, once the choices asked for before opened, as for writes; no job on `fileQueue` waits for `mediaQueue`.
             let library = Result { try Library.open(fileJobs.sync { chosen.withLock { $0 } }) }
+            // A library that cannot open is one failure, logged once, whatever the number of files.
+            if case .failure(let error) = library { diagnostics.failed("Some files could not be added.", error, .media) }
             let refused = files.filter { file in
-                do { _ = try library.get().importMedia(file); return false } catch { diagnostics.failed("Some files could not be added.", error, .media); return true }
+                guard case .success(let opened) = library else { return true }
+                do { _ = try opened.importMedia(file); return false } catch { diagnostics.failed("Some files could not be added.", error, .media); return true }
             }.map(\.lastPathComponent)
             let listed = (try? library.get().media()) ?? []
             DispatchQueue.main.async { [weak self] in
@@ -1073,11 +1076,11 @@ public typealias ScreenID = UInt32
 
     /// Runs a library operation; a failure becomes an alert with the localized title.
     private func library(_ title: String, _ operation: () throws -> Void) {
-        do { try operation() } catch { fail(title, Strings.libraryMessage(for: error), error) }
+        do { try operation() } catch { fail(english: title, Strings.libraryMessage(for: error), error) }
     }
 
-    /// Shows a failure in `alert` with the localized `title`, once its cause is logged and journaled (ADR 0014).
-    private func fail(_ title: String, _ message: String, _ error: any Error, _ category: Diagnostics.Category = .library) {
+    /// Shows a failure in `alert` with `title` localized, once its cause is logged and journaled by the English `title` (ADR 0014).
+    private func fail(english title: String, _ message: String, _ error: any Error, _ category: Diagnostics.Category = .library) {
         diagnostics.failed(title, error, category)
         alert = AppAlert(title: Strings.text(title), message: message)
     }
@@ -1091,7 +1094,7 @@ public typealias ScreenID = UInt32
         case .nextSlide, .previousSlide, .goToSlide:
             guard let live = liveItem, !isCleared, programIndex != before.index || before.cleared else { break }
             let item = program.plan.items[live], slide = programIndex - program.range(of: live).lowerBound
-            diagnostics.record(DiagnosticEvent(name: "live", kind: item.kind.rawValue, item: item.id, slide: slide), .output)
+            diagnostics.record(DiagnosticEvent(live: item, slide: slide), .output)
         case .clearSlide, .clearAll: diagnostics.record(DiagnosticEvent(name: command.diagnosticName), .output)
         default: break
         }
