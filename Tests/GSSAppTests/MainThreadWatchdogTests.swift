@@ -21,6 +21,22 @@ final class MainThreadWatchdogTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(watchdog.stalls.first?.startSeconds ?? -1, 0)
     }
 
+    /// A busy machine can delay the watchdog's timer for the whole stall; the stall still carries the label set before it, not the next one.
+    func testAStallKeepsItsActivityWhenTheTimerDoesNotFireDuringIt() {
+        // The first ping is sent 1 s after start, during the block; the next tick is 2 s after start, after it, so no tick happens between
+        // the ping and its late answer. Before the block the main thread is free, so no earlier stall can start then.
+        let watchdog = MainThreadWatchdog(interval: 1, threshold: 0.1)
+        watchdog.start()
+        watchdog.setActivity("before")
+        spin(0.9)
+        watchdog.setActivity("block")
+        Thread.sleep(forTimeInterval: 0.9)
+        watchdog.setActivity("idle")
+        spin(0.3)
+        watchdog.stop()
+        XCTAssertEqual(watchdog.stalls.map(\.activity), ["block"])
+    }
+
     func testIdleMainThreadRecordsNoStall() {
         let watchdog = MainThreadWatchdog(interval: 0.05, threshold: 0.1)
         watchdog.start()

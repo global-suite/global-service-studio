@@ -426,4 +426,84 @@ extension XCTestCase {
         settle(state)
         XCTAssertEqual(finished, [true, false])
     }
+
+    /// S1b: a service load waiting behind a save is dropped by going on air.
+    func testAServiceLoadWaitingBehindASaveIsDroppedByGoingOnAir() throws {
+        let (state, library) = try stateWithLibrary()
+        let url = try library.save(Plan(title: "Invented", date: "2026-11-15", items: []))
+        state.fileQueue.suspend()
+        state.perform(.saveSong)
+        state.perform(.openService(url))
+        XCTAssertTrue(state.isServiceLoading)
+        state.perform(.goToSlide(0))
+        XCTAssertFalse(state.isServiceLoading)
+        state.fileQueue.resume()
+        settle(state, turns: 3)
+        XCTAssertEqual(state.program.plan.title, "Sample")
+        XCTAssertFalse(state.isRunningFileStep)
+    }
+
+    /// S1c: quitting waits for a save still waiting in the chain, and its failure cancels quitting.
+    func testQuittingWaitsForAChainedSaveAndItsFailureCancelsIt() throws {
+        let (state, library) = try stateWithLibrary()
+        let song = try library.save(hymn)
+        try breakPlans(library)
+        state.fileQueue.suspend()
+        state.perform(.openLibrarySong(song))
+        state.perform(.saveService)
+        var finished: [Bool] = []
+        state.finishWrites { finished.append($0) }
+        state.fileQueue.resume()
+        settle(state, turns: 4)
+        XCTAssertEqual(finished, [false])
+    }
+
+    /// S1c: a failed read in the chain neither stalls later reads nor cancels quitting.
+    func testAFailedReadDoesNotStallTheChainOrCancelQuitting() throws {
+        let (state, library) = try stateWithLibrary()
+        let url = try library.save(hymn)
+        state.perform(.openLibrarySong(library.songsFolder.appendingPathComponent("missing.song.json")))
+        state.perform(.openLibrarySong(url))
+        var finished: [Bool] = []
+        state.finishWrites { finished.append($0) }
+        settle(state, turns: 4)
+        XCTAssertEqual(state.song, hymn)
+        XCTAssertEqual(finished, [true])
+    }
+
+    /// S1f: reads asked for right after choosing another library folder read the new folder, and resolve without the old folder's index.
+    func testReadsAskedForWhileTheLibraryFolderOpensReadTheNewFolder() throws {
+        let (oldFolder, newFolder, indexes) = (temporaryFolder(), temporaryFolder(), temporaryFolder())
+        let old = try Library.open(oldFolder), new = try Library.open(newFolder)
+        let oldHymn = Song(id: hymn.id, title: hymn.title, language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Old invented line"])])])
+        try old.save(oldHymn)
+        try old.save(Plan(title: "Old Invented", date: "2026-11-15", items: []))
+        try new.save(hymn)
+        let plan = Plan(title: "New Invented", date: "2026-11-16", items: [PlanItem(id: "a", kind: .song, song: hymn.id)])
+        try new.save(plan)
+        try FileManager.default.createDirectory(at: indexes, withIntermediateDirectories: true)
+        let state = AppState(indexURL: { indexes.appendingPathComponent("\($0.id.uuidString).sqlite") })
+        state.perform(.chooseLibraryFolder(oldFolder))
+        settle(state)
+        let indexed = expectation(description: "the old folder's index is open")
+        withExtendedLifetime(state.$isLibraryLoading.first { !$0 }.sink { _ in indexed.fulfill() }) { wait(for: [indexed], timeout: 10) }
+        state.fileQueue.suspend()
+        state.perform(.chooseLibraryFolder(newFolder))
+        state.perform(.openLaunchService)
+        state.perform(.openMostRecentSong)
+        state.fileQueue.resume()
+        settle(state, turns: 3)
+        XCTAssertEqual(state.libraryFolder, newFolder)
+        XCTAssertEqual(state.program.plan, plan)
+        XCTAssertEqual(state.program.slides.map(\.slide.lines), [["Invented line"]], "the plan is resolved in the new folder, not through the old index")
+        XCTAssertEqual(state.song, hymn)
+        XCTAssertNil(state.alert)
+    }
+
+    /// A folder in the temporary directory, removed after the test.
+    private func temporaryFolder() -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FileReadTests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
 }
