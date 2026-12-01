@@ -79,11 +79,24 @@ import XCTest
         let (state, recovery) = state(temporaryFolder()), film = try clip()
         state.perform(.playFullScreen(film))
         waitFor(state.$fullScreenVideo, film)
-        XCTAssertEqual(try written(recovery).video, LivePosition.Video(path: film.path, paused: false, seconds: 0), "recorded where it is published")
+        var video = try XCTUnwrap(written(recovery).video, "recorded where it is published")
+        XCTAssertEqual([video.path, String(video.paused)], [film.path, "false"])
+        XCTAssertEqual(video.seconds, 0, accuracy: 0.5)
         [AppCommand.toggleVideoPause, .setVideoPosition(2)].forEach(state.perform)
-        XCTAssertEqual(try written(recovery).video, LivePosition.Video(path: film.path, paused: true, seconds: 2))
+        video = try XCTUnwrap(written(recovery).video)
+        XCTAssertEqual([video.path, String(video.paused)], [film.path, "true"])
+        XCTAssertEqual(video.seconds, 2, accuracy: 0.01)
         state.perform(.stopVideo)
         XCTAssertNil(try written(recovery).video)
+    }
+
+    func testAPlayingFullScreenVideoRecordsItsPositionEveryTwoSeconds() throws {
+        let (state, recovery) = state(temporaryFolder()), film = try clip()
+        state.perform(.playFullScreen(film))
+        waitFor(state.$fullScreenVideo, film)
+        RunLoop.main.run(until: Date().addingTimeInterval(2.5))
+        XCTAssertGreaterThan(try XCTUnwrap(written(recovery).video).seconds, 1, "recorded while it plays, without a command")
+        state.perform(.stopVideo)
     }
 
     func testAnEqualPositionIsNotWrittenAgain() throws {
@@ -100,10 +113,12 @@ import XCTest
     }
 
     func testABurstOfGoLivesEndsWithTheLatestOnDiskWithoutWaitingForWrites() throws {
-        let (state, recovery) = state(temporaryFolder())
+        let (state, recovery) = state(temporaryFolder()), file = try XCTUnwrap(recovery.positionFile)
+        recovery.queue.sync {}
+        let opened = try Data(contentsOf: file)
         recovery.queue.suspend()
         [AppCommand.goToSlide(0), .nextSlide, .nextSlide, .previousSlide, .goToSlide(2)].forEach(state.perform)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(recovery.positionFile).path), "nothing is written on the main thread")
+        XCTAssertEqual(try Data(contentsOf: file), opened, "nothing is written on the main thread")
         recovery.queue.resume()
         XCTAssertEqual(try written(recovery).slide, 2)
     }
@@ -151,9 +166,12 @@ import XCTest
         XCTAssertTrue(recovery.failureLogged.withLock { $0 }, "the failure is logged")
         XCTAssertEqual(try Data(contentsOf: folder), Data())
         try FileManager.default.removeItem(at: folder)
+        state.perform(.setMode(.live))
+        XCTAssertEqual(try written(recovery).slide, 1, "the same position is written again once it can be")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(recovery.markerFile).path), "and the marker with it")
+        XCTAssertFalse(recovery.failureLogged.withLock { $0 }, "a write that succeeds ends the run of failures")
         state.perform(.goToSlide(2))
         XCTAssertEqual(try written(recovery).slide, 2)
-        XCTAssertFalse(recovery.failureLogged.withLock { $0 }, "a write that succeeds ends the run of failures")
     }
 
     /// A 4 × 2 PNG made with Core Graphics.

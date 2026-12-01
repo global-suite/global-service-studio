@@ -264,6 +264,8 @@ public typealias ScreenID = UInt32
     private var performing = 0
     /// Where the live position is recorded after every change on air, so a crash can resume it (ADR 0013, section 1).
     let recovery: Recovery
+    /// Records the position again every 2 seconds while a full-screen video plays, so a crash resumes it near where it was.
+    private var positionTimer: Timer?
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil)) {
@@ -1093,8 +1095,19 @@ public typealias ScreenID = UInt32
 
     private var outputsShown: [Bool] { [isAudienceOutputShown, isKeyOutputShown, isStageOutputShown] }
 
-    /// Hands what is on air to `recovery`, which writes it only when it changed.
+    /// Hands what is on air to `recovery`, which writes it only when it changed, and runs `positionTimer` only while a full-screen video plays.
     private func recordPosition() {
+        if fullScreenVideo == nil || isVideoPaused {
+            positionTimer?.invalidate()
+            positionTimer = nil
+        } else if positionTimer == nil {
+            let timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
+                guard let self else { return timer.invalidate() }
+                MainActor.assumeIsolated { self.recordPosition() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            positionTimer = timer
+        }
         let live = liveItem
         recovery.record(LivePosition(plan: program.plan.id, serviceFile: serviceFile?.path, item: live.map { program.plan.items[$0].id },
                                      slide: live.map { programIndex - program.range(of: $0).lowerBound }, cleared: isCleared, background: .init(background),

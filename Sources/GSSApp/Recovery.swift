@@ -38,7 +38,8 @@ typealias PreviousRun = (uncleanExit: Bool, lastPosition: LivePosition?)
 
 /// Keeps the live position in `position.json` and marks a run in progress with `running`, in its folder, on its own serial queue, never the
 /// main thread or `fileQueue` (ADR 0013, section 1). Writes are atomic and coalesced: positions handed over faster than they are written leave
-/// only the latest to write. A write that fails is logged once until a write succeeds, like the journal's; the app never sees it.
+/// only the latest to write. A write that fails is logged once until a write succeeds, like the journal's; the app never sees it, and the next
+/// position handed over, even an equal one, is written again, with the marker if it is not written yet.
 /// A store without a folder records nothing.
 public final class Recovery: Sendable {
     /// `~/Library/Application Support/GlobalServiceStudio/Recovery`, outside the library folder, so no sync tool copies it.
@@ -51,6 +52,8 @@ public final class Recovery: Sendable {
     /// The last position handed over, and the one waiting for the queue, nil once taken.
     private let positions = OSAllocatedUnfairLock(initialState: (last: LivePosition?.none, waiting: LivePosition?.none))
     private let previous = OSAllocatedUnfairLock<PreviousRun>(initialState: (false, nil))
+    /// Whether this run's marker is written; only the queue uses it.
+    private let marked = OSAllocatedUnfairLock(initialState: false)
 
     var positionFile: URL? { folder?.appendingPathComponent("position.json") }
     var markerFile: URL? { folder?.appendingPathComponent("running") }
@@ -63,7 +66,7 @@ public final class Recovery: Sendable {
             let unclean = FileManager.default.fileExists(atPath: markerFile.path)
             let last = try? JSONDecoder().decode(LivePosition.self, from: Data(contentsOf: positionFile))
             previous.withLock { $0 = (unclean, last) }
-            write(Data(), to: markerFile)
+            _ = mark()
         }
     }
 
@@ -84,8 +87,16 @@ public final class Recovery: Sendable {
         queue.async { [self] in
             let waiting = positions.withLock { positions in defer { positions.waiting = nil }; return positions.waiting }
             guard let waiting, let data = try? JSONEncoder().encode(waiting) else { return }
-            write(data, to: positionFile)
+            if !(mark() && write(data, to: positionFile)) { positions.withLock { $0.last = nil } }
         }
+    }
+
+    /// Writes this run's marker unless it is written already; whether it is written.
+    private func mark() -> Bool {
+        guard let markerFile, !marked.withLock({ $0 }) else { return true }
+        let written = write(Data(), to: markerFile)
+        marked.withLock { $0 = written }
+        return written
     }
 
     /// A normal quit: once the positions handed over are written, removes the marker, then calls `done` on the main thread.
@@ -96,14 +107,16 @@ public final class Recovery: Sendable {
         }
     }
 
-    private func write(_ data: Data, to file: URL) {
+    private func write(_ data: Data, to file: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
             failureLogged.withLock { $0 = false }
+            return true
         } catch {
-            guard !failureLogged.withLock({ logged in defer { logged = true }; return logged }) else { return }
+            guard !failureLogged.withLock({ logged in defer { logged = true }; return logged }) else { return false }
             Diagnostics.logger(.app).error("the recovery record could not be written: \(error.localizedDescription)")
+            return false
         }
     }
 }
