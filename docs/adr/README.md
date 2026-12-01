@@ -17,6 +17,7 @@ An ADR records one significant decision: what was decided, why, and what it cost
 | [0011](0011-text-slides-layouts-and-editing-imported-decks.md) | Text slides, layouts and editing imported decks | Accepted |
 | [0012](0012-concurrency-policy.md) | Concurrency policy | Accepted |
 | [0013](0013-recovery.md) | Recovery after crashes, conflicts and missing files | Accepted |
+| [0014](0014-live-safety-diagnostics.md) | Live-safety diagnostics: logs, an event journal and stall detection | Accepted |
 
 ## Adding one
 

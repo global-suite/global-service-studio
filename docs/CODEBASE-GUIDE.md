@@ -82,6 +82,8 @@ node .github/scripts/check-skills-index.mjs  # after adding, renaming or removin
 
 File work runs off the main actor ([ADR 0012](adr/0012-concurrency-policy.md), rule 3). `Tests/GSSAppTests/BlockingCallTests.swift` fails when a known blocking call, such as `Data(contentsOf:)` or `Library.open`, appears in `Sources/GSSApp` more often than its reviewed list allows: move the call off the main actor, or, if it already runs off it, add it to the list with the reason.
 
+Logs, the event journal and the main-thread watchdog live in `Sources/GSSApp/Diagnostics.swift` ([ADR 0014](adr/0014-live-safety-diagnostics.md)). A caught error becomes an alert through `AppState.fail`, which logs and journals its cause first. Never put a title, lyrics, file contents or a path in an event.
+
 If `swift test` fails with `no such module 'XCTest'`, see [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
 
 ## Before you open a pull request

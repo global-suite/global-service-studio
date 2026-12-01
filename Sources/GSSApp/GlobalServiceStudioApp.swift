@@ -15,7 +15,8 @@ public enum GlobalServiceStudioApp {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = AppSettings()
-    private lazy var state = AppState(settings: settings, indexURL: LibraryIndex.defaultURL)
+    private let diagnostics = Diagnostics(folder: Diagnostics.defaultFolder)
+    private lazy var state = AppState(settings: settings, indexURL: LibraryIndex.defaultURL, diagnostics: diagnostics)
     private lazy var settingsWindow = SettingsWindowController(state: state, settings: settings)
     private lazy var windowController = MainWindowController(state: state)
     private lazy var audienceOutput = AudienceOutputController(state: state, operatorWindow: windowController.window)
@@ -27,6 +28,8 @@ public enum GlobalServiceStudioApp {
     private var measurement: LiveMeasurement?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        diagnostics.record(DiagnosticEvent(name: "launched"), .app)
+        diagnostics.watchdog.start()
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = MainMenu.make(output: OutputMenu.make(audience: audienceOutput.menu, key: keyOutput.menu, stage: stageOutput.menu, background: backgroundMenu.menu), services: serviceMenus)
         windowController.showWindow(nil)
@@ -35,6 +38,8 @@ public enum GlobalServiceStudioApp {
         state.perform(.openLibraryIndex)
         NSApp.activate(ignoringOtherApps: true)
         measurement = LiveMeasurement.startIfRequested(state: state, operatorWindow: windowController.window)
+        // The measurement runs its own watchdog, so only one pings the main thread.
+        if measurement != nil { diagnostics.watchdog.stop() }
     }
 
     @objc func showSettings(_ sender: Any?) { settingsWindow.show() }

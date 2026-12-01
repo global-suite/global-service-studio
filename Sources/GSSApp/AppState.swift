@@ -258,8 +258,14 @@ public typealias ScreenID = UInt32
     /// The order of the full-screen choices; a stop by the operator drops them all, so a check that ends after it is dropped.
     private let fullScreenChoices = Choices()
 
-    public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index")) {
-        (self.indexURL, self.indexQueue) = (indexURL, indexQueue)
+    /// Where operator-level events and the causes of alerts are logged and journaled, and the watchdog's activity is named (ADR 0014).
+    let diagnostics: Diagnostics
+    /// How deep `perform` is, so a command another command performs is journaled as part of the operator's one.
+    private var performing = 0
+
+    public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
+                diagnostics: Diagnostics = Diagnostics(folder: nil)) {
+        (self.indexURL, self.indexQueue, self.diagnostics) = (indexURL, indexQueue, diagnostics)
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
@@ -295,6 +301,10 @@ public typealias ScreenID = UInt32
     /// Applies a command; moves outside the song and words that leave a part empty are ignored, other moves end a clear. Clear All also clears the background.
     /// The audience output shows only with a display chosen, and clearing the display hides it.
     public func perform(_ command: AppCommand) {
+        performing += 1
+        let before = performing == 1 ? (index: programIndex, cleared: isCleared, outputs: outputsShown) : nil
+        if before != nil { diagnostics.watchdog.setActivity(command.diagnosticName) }
+        defer { performing -= 1; if let before { journal(command, since: before) } }
         if endsFullScreenVideo(command) { stopFullScreen() }
         if isServiceLoading, dropsServiceLoad(command) { (serviceLoads, isServiceLoading) = (serviceLoads + 1, false) }
         switch command {
@@ -347,10 +357,10 @@ public typealias ScreenID = UInt32
         case .addPresentationToService(let url, let position):
             readInOrder({ try Presentation.decode(from: Data(contentsOf: url)) }) { [weak self] read in
                 guard let self else { return }
-                guard let deck = try? read.get() else {
-                    return self.alert = AppAlert(title: Strings.text("The presentation could not be opened."), message: Strings.text("This file could not be read."))
-                }
-                self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .presentation, title: deck.title, presentation: deck.id), position, presentations: [deck.id: deck])
+                do {
+                    let deck = try read.get()
+                    self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .presentation, title: deck.title, presentation: deck.id), position, presentations: [deck.id: deck])
+                } catch { self.fail("The presentation could not be opened.", Strings.text("This file could not be read."), error) }
             }
         case .moveArrangementItem(let from, let to):
             editOrder { order in
@@ -378,6 +388,7 @@ public typealias ScreenID = UInt32
                 guard let self else { return }
                 self.library("The library folder could not be opened.") {
                     try opened.get()
+                    self.diagnostics.record(DiagnosticEvent(name: "libraryChosen"), .library)
                     self.settings?.libraryFolder = folder
                     self.libraryFolder = folder
                     self.libraryPlans = nil
@@ -406,10 +417,7 @@ public typealias ScreenID = UInt32
             let load = songLoads
             readInOrder({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
-                guard let song = try? read.get() else {
-                    return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
-                }
-                self.open(song, from: url)
+                do { self.open(try read.get(), from: url) } catch { self.fail("The song could not be opened.", Strings.text("This file could not be read."), error) }
             }
         case .openSongFile(let url):
             songLoads += 1
@@ -420,9 +428,7 @@ public typealias ScreenID = UInt32
                     let opened = try read.get()
                     self.perform(.loadSong(opened.song))
                     if let skipped = SongFile.skippedAlert(opened.skipped) { self.alert = skipped }
-                } catch {
-                    self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: SongFile.message(for: error))
-                }
+                } catch { self.fail("The song could not be opened.", SongFile.message(for: error), error, .import) }
             }
         case .setBackground(let background): setBackground(background)
         case .clearBackground: setBackground(.none)
@@ -555,7 +561,7 @@ public typealias ScreenID = UInt32
             guard let self else { return }
             do { apply(try written.get()) } catch {
                 self.writeFailures += 1
-                self.alert = AppAlert(title: Strings.text(title), message: message ?? Strings.libraryMessage(for: error))
+                self.fail(title, message ?? Strings.libraryMessage(for: error), error)
             }
         }
         // No job on `fileQueue` waits for the main thread, so waiting for it cannot deadlock.
@@ -599,6 +605,7 @@ public typealias ScreenID = UInt32
             return (try index.save(song), true)
         }) { [weak self] url, indexed in
             guard let self else { return }
+            self.diagnostics.record(DiagnosticEvent(name: "songSaved", item: song.id.uuidString.lowercased()), .library)
             if self.song == song { self.openSongFile = url }
             indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
         }
@@ -616,6 +623,7 @@ public typealias ScreenID = UInt32
         let plan = program.plan.id == requested.id ? program.plan : requested
         write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan) }) { [weak self] file in
             guard let self else { return }
+            self.diagnostics.record(DiagnosticEvent(name: "serviceSaved", item: plan.id.uuidString.lowercased()), .library)
             self.loadPlans()
             guard self.program.plan == plan else { return }
             (self.serviceFile, self.hasUnsavedServiceChanges) = (file, false)
@@ -650,11 +658,12 @@ public typealias ScreenID = UInt32
         }) { [weak self] read in
             guard let self, load == self.serviceLoads else { return }
             self.isServiceLoading = false
-            guard let (plan, file, resolved) = try? read.get() else {
-                return self.alert = AppAlert(title: Strings.text("The service could not be opened."), message: Strings.text("This file is not a valid service file."))
+            switch read {
+            case .failure(let error): self.fail("The service could not be opened.", Strings.text("This file is not a valid service file."), error)
+            case .success(let (plan, file, resolved)):
+                self.startService(plan, file: file, resolved: resolved)
+                if unsaved { self.hasUnsavedServiceChanges = true }
             }
-            self.startService(plan, file: file, resolved: resolved)
-            if unsaved { self.hasUnsavedServiceChanges = true }
         }
     }
 
@@ -662,6 +671,7 @@ public typealias ScreenID = UInt32
     private func startService(_ plan: Plan, file: URL?, resolved resolution: Result<[ResolvedPlanItem], any Error>) {
         var resolved: [ResolvedPlanItem] = []
         library("The service could not be opened.") { resolved = try resolution.get() }
+        diagnostics.record(DiagnosticEvent(name: "serviceOpened", item: plan.id.uuidString.lowercased()), .library)
         perform(.openPlan(plan, songs: resolved.compactMap { $0.song?.song }, presentations: resolved.compactMap { $0.presentation?.presentation }))
         (serviceFile, hasUnsavedServiceChanges) = (file, false)
         let lines = resolved.filter { $0.problem != nil }.map { item in
@@ -682,9 +692,8 @@ public typealias ScreenID = UInt32
     func addToService(_ url: URL, position: ServicePosition, after: String? = nil) {
         readInOrder({ try Song.decode(from: Data(contentsOf: url)) }) { [weak self] read in
             guard let self else { return }
-            guard let song = try? read.get() else {
-                return self.alert = AppAlert(title: Strings.text("The song could not be opened."), message: Strings.text("This file could not be read."))
-            }
+            let song: Song
+            do { song = try read.get() } catch { return self.fail("The song could not be opened.", Strings.text("This file could not be read."), error) }
             let count = self.program.plan.items.count
             self.add(PlanItem(id: UUID().uuidString.lowercased(), kind: .song, title: song.title, song: song.id), position, songs: [song.id: song])
             guard let after, position == .end, self.program.plan.items.count == count + 1, let item = self.program.plan.items.firstIndex(where: { $0.id == after }) else { return }
@@ -929,13 +938,15 @@ public typealias ScreenID = UInt32
     private func importMedia(_ files: [URL]) {
         guard !files.isEmpty else { return }
         mediaLoads += 1
-        let load = mediaLoads, chosen = chosenFolder, fileJobs = fileQueue
+        let load = mediaLoads, chosen = chosenFolder, fileJobs = fileQueue, diagnostics = diagnostics
         isImportingMedia = true
         mediaQueue.async {
             // The folder chosen last, once the choices asked for before opened, as for writes; no job on `fileQueue` waits for `mediaQueue`.
-            let library = try? Library.open(fileJobs.sync { chosen.withLock { $0 } })
-            let refused = files.filter { file in library.map { (try? $0.importMedia(file)) == nil } ?? true }.map(\.lastPathComponent)
-            let listed = (try? library?.media()) ?? []
+            let library = Result { try Library.open(fileJobs.sync { chosen.withLock { $0 } }) }
+            let refused = files.filter { file in
+                do { _ = try library.get().importMedia(file); return false } catch { diagnostics.failed("Some files could not be added.", error, .media); return true }
+            }.map(\.lastPathComponent)
+            let listed = (try? library.get().media()) ?? []
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isImportingMedia = false
@@ -1062,7 +1073,32 @@ public typealias ScreenID = UInt32
 
     /// Runs a library operation; a failure becomes an alert with the localized title.
     private func library(_ title: String, _ operation: () throws -> Void) {
-        do { try operation() } catch { alert = AppAlert(title: Strings.text(title), message: Strings.libraryMessage(for: error)) }
+        do { try operation() } catch { fail(title, Strings.libraryMessage(for: error), error) }
+    }
+
+    /// Shows a failure in `alert` with the localized `title`, once its cause is logged and journaled (ADR 0014).
+    private func fail(_ title: String, _ message: String, _ error: any Error, _ category: Diagnostics.Category = .library) {
+        diagnostics.failed(title, error, category)
+        alert = AppAlert(title: Strings.text(title), message: message)
+    }
+
+    private var outputsShown: [Bool] { [isAudienceOutputShown, isKeyOutputShown, isStageOutputShown] }
+
+    /// Journals what an operator's command changed on air: a slide gone live by its item's kind and id, a clear, and an output shown, hidden,
+    /// or lost with its display. Never a title or words.
+    private func journal(_ command: AppCommand, since before: (index: Int, cleared: Bool, outputs: [Bool])) {
+        switch command {
+        case .nextSlide, .previousSlide, .goToSlide:
+            guard let live = liveItem, !isCleared, programIndex != before.index || before.cleared else { break }
+            let item = program.plan.items[live], slide = programIndex - program.range(of: live).lowerBound
+            diagnostics.record(DiagnosticEvent(name: "live", kind: item.kind.rawValue, item: item.id, slide: slide), .output)
+        case .clearSlide, .clearAll: diagnostics.record(DiagnosticEvent(name: command.diagnosticName), .output)
+        default: break
+        }
+        let hidden: [AppCommand] = [.showAudienceOutput(false), .showKeyOutput(false), .showStageOutput(false)]
+        for (role, (was, now)) in zip([OutputRole.audience, .key, .stage], zip(before.outputs, outputsShown)) where was != now {
+            diagnostics.record(DiagnosticEvent(name: now ? "outputShown" : hidden.contains(command) ? "outputHidden" : "outputLost", output: role.rawValue), .output)
+        }
     }
 
     /// Replaces the primary-language words of a section, keeping each line's other fields, and rebuilds the slides.
