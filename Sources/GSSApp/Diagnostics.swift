@@ -1,4 +1,5 @@
 import Foundation
+import GSSCore
 import os
 
 /// One operator-level event of the journal (ADR 0014): an action name and a few fields that never identify a church. It never holds a title,
@@ -23,16 +24,20 @@ public final class Diagnostics: Sendable {
 
     /// The journal; nil only logs.
     let journal: DiagnosticJournal?
-    /// Pings the main thread every 50 ms; each answer later than 100 ms is logged and journaled with the command performed last.
+    /// Pings the main thread every 50 ms; each answer later than 100 ms is logged and journaled with the command performed last, and a ping
+    /// still unanswered after `hangThreshold` seconds is journaled once as a hang while the main thread is still blocked.
     let watchdog: MainThreadWatchdog
 
-    public init(folder: URL?, maxFileSize: Int = 1_000_000, maxFiles: Int = 5) {
+    public init(folder: URL?, maxFileSize: Int = 1_000_000, maxFiles: Int = 5, hangThreshold: TimeInterval = 2) {
         let journal = folder.map { DiagnosticJournal(folder: $0, maxFileSize: maxFileSize, maxFiles: maxFiles) }
         self.journal = journal
-        watchdog = MainThreadWatchdog { stall in
+        watchdog = MainThreadWatchdog(hangThreshold: hangThreshold, onStall: { stall in
             Self.logger(.app).warning("main thread stalled \(Int(stall.durationMs)) ms after \(stall.activity, privacy: .public)")
             journal?.append(DiagnosticEvent(name: "stall", ms: stall.durationMs.rounded(), activity: stall.activity))
-        }
+        }, onHang: { hang in
+            Self.logger(.app).error("main thread not answering for \(Int(hang.durationMs)) ms after \(hang.activity, privacy: .public)")
+            journal?.append(DiagnosticEvent(name: "hang", ms: hang.durationMs.rounded(), activity: hang.activity))
+        })
     }
 
     func record(_ event: DiagnosticEvent, _ category: Category) {
@@ -52,18 +57,22 @@ public final class Diagnostics: Sendable {
 
 /// Appends events as JSON lines to `journal.jsonl` on its own serial queue, never the main thread or `fileQueue`, so a slow library cannot
 /// delay it. A file that would pass `maxFileSize` moves to `journal.1.jsonl`, the older ones move up, and `maxFiles` files are kept.
-/// A write that fails is dropped and logged once; the app never sees it.
+/// A write that fails is dropped and logged once until a write succeeds again; the app never sees it.
 final class DiagnosticJournal: Sendable {
     let folder: URL
     let queue = DispatchQueue(label: "GSS diagnostics journal", qos: .utility)
     private let maxFileSize: Int, maxFiles: Int
-    private let failureLogged = OSAllocatedUnfairLock(initialState: false)
+    /// Whether the current run of failed writes was logged; internal so the tests can read it.
+    let failureLogged = OSAllocatedUnfairLock(initialState: false)
 
     init(folder: URL, maxFileSize: Int, maxFiles: Int) { (self.folder, self.maxFileSize, self.maxFiles) = (folder, maxFileSize, max(maxFiles, 1)) }
 
     func append(_ event: DiagnosticEvent) {
         queue.async { [self] in
-            do { try write(event) } catch {
+            do {
+                try write(event)
+                failureLogged.withLock { $0 = false }
+            } catch {
                 guard !failureLogged.withLock({ logged in defer { logged = true }; return logged }) else { return }
                 Diagnostics.logger(.app).error("the journal could not be written: \(error.localizedDescription)")
             }
@@ -72,6 +81,7 @@ final class DiagnosticJournal: Sendable {
 
     private func write(_ event: DiagnosticEvent) throws {
         let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var value = encoder.singleValueContainer()
             try value.encode(date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
@@ -92,6 +102,18 @@ final class DiagnosticJournal: Sendable {
     }
 
     private func file(_ index: Int) -> URL { folder.appendingPathComponent(index == 0 ? "journal.jsonl" : "journal.\(index).jsonl") }
+}
+
+extension DiagnosticEvent {
+    /// The kinds the app creates: those of the Add menu, and songs, added from the library.
+    static let knownKinds = Set(PlanEditing.newKinds.map(\.kind) + [.song])
+
+    /// A slide gone live. A service file written by hand or by another app can put words in an item's id or kind, so the id is kept only
+    /// when it is a UUID and the kind only when the app creates it, else `other`.
+    init(live item: PlanItem, slide: Int) {
+        let kind = Self.knownKinds.contains(item.kind) ? item.kind.rawValue : "other"
+        self.init(name: "live", kind: kind, item: UUID(uuidString: item.id) == nil ? nil : item.id, slide: slide)
+    }
 }
 
 extension AppCommand {

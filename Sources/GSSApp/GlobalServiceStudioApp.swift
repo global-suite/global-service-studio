@@ -29,6 +29,7 @@ public enum GlobalServiceStudioApp {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         diagnostics.record(DiagnosticEvent(name: "launched"), .app)
+        diagnostics.watchdog.setActivity("launch")
         diagnostics.watchdog.start()
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = MainMenu.make(output: OutputMenu.make(audience: audienceOutput.menu, key: keyOutput.menu, stage: stageOutput.menu, background: backgroundMenu.menu), services: serviceMenus)
