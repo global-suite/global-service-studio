@@ -17,7 +17,7 @@ final class BlockingCallTests: XCTestCase {
     /// Each reviewed call: its file in `Sources/GSSApp`, the call, how many times it appears, and why it is there. The counts of a file and call add up.
     private let reviewed: [(file: String, call: String, count: Int, reason: String)] = [
         ("Diagnostics.swift", "a file opened for writing", 1, "DiagnosticJournal.write appends an event on the journal's own queue (ADR 0014)"),
-        ("AppState.swift", "Data(contentsOf:)", 5, "reads songs, presentations and services in readInOrder or loadService closures, on fileQueue"),
+        ("AppState.swift", "Data(contentsOf:)", 6, "reads songs, presentations and services, including the one Resume Service reads again, in readInOrder or loadService closures, on fileQueue"),
         ("AppState.swift", "Library.open", 8, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
         ("AppState.swift", "Library.open", 1, "chosenLibrary, run by loadPresentations and loadPlans on fileQueue and by loadMedia on mediaQueue"),
         ("AppState.swift", "Library.open", 1, "importMedia, on mediaQueue"),

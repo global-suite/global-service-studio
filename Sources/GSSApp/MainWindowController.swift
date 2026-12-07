@@ -123,7 +123,9 @@ struct ModeContent: View {
     /// Whether Prepare shows the whole service as a run sheet instead of the selected item.
     @State private var showsRunSheet = false
 
-    var body: some View {
+    var body: some View { VStack(spacing: 0) { ResumeBanner(state: state, appearance: appearance); content } }
+
+    @ViewBuilder private var content: some View {
         if state.mode == .live { LiveView(state: state, appearance: appearance) }
         else {
             VStack(spacing: 0) {

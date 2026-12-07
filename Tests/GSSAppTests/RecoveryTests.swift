@@ -20,10 +20,12 @@ import XCTest
         return folder
     }
 
-    /// A state in `TestHome` recording in `folder`, with a plan of one song of three slides open.
+    /// A state in `TestHome` recording in `folder`, once the previous run is read (positions are not recorded before), with a plan of one song of three slides open.
     private func state(_ folder: URL) -> (AppState, Recovery) {
         _ = TestHome.folder
         let recovery = Recovery(folder: folder), state = AppState(settings: nil, recovery: recovery)
+        recovery.queue.sync {}
+        settle(state)
         state.perform(.openPlan(Plan(title: "Invented Service", items: [PlanItem(id: id, kind: .song, title: "Invented Hymn", song: hymn.id)]), songs: [hymn]))
         return (state, recovery)
     }
@@ -77,7 +79,7 @@ import XCTest
     }
 
     func testAFullScreenVideoIsRecordedWithWhetherItIsPausedAndItsPosition() throws {
-        let (state, recovery) = state(temporaryFolder()), film = try clip()
+        let (state, recovery) = state(temporaryFolder()), film = try blackClip(in: .temporaryDirectory)
         state.perform(.playFullScreen(film))
         waitFor(state.$fullScreenVideo, film)
         var video = try XCTUnwrap(written(recovery).video, "recorded where it is published")
@@ -92,7 +94,7 @@ import XCTest
     }
 
     func testAPlayingFullScreenVideoRecordsItsPositionEveryTwoSeconds() throws {
-        let (state, recovery) = state(temporaryFolder()), film = try clip()
+        let (state, recovery) = state(temporaryFolder()), film = try blackClip(in: .temporaryDirectory)
         state.perform(.playFullScreen(film))
         waitFor(state.$fullScreenVideo, film)
         RunLoop.main.run(until: Date().addingTimeInterval(2.5))
@@ -202,10 +204,12 @@ import XCTest
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return url
     }
+}
 
-    /// A 64 × 36 H.264 clip of five seconds of black frames.
-    private func clip() throws -> URL {
-        let url = temporaryFolder().appendingPathExtension("mp4"), writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+extension XCTestCase {
+    /// A 64 × 36 H.264 clip of five seconds of black frames, in `folder`.
+    @MainActor func blackClip(in folder: URL) throws -> URL {
+        let url = folder.appendingPathComponent("\(UUID().uuidString).mp4"), writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 36])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 36,

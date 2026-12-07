@@ -26,7 +26,7 @@ What is missing:
 
 ### 1. The live position survives a crash
 
-Status: the record and the unclean-exit marker exist (`Sources/GSSApp/Recovery.swift`, issue #184); the resume offer is pending.
+Status: the record and the unclean-exit marker exist (`Sources/GSSApp/Recovery.swift`, issue #184), and so does the resume offer, a banner in the operator window (design B of `design/resume-offer/`, `Sources/GSSApp/ResumeBanner.swift`). While it is offered, the offered position stays on disk, so a second crash before the operator chooses offers it again.
 
 - **Every go-live and every clear records where the service is:** the plan's `id` and file, the item, the slide, and what each output layer shows (`OutputLayer`), including the media of the media layer and the position of a full-screen video.
 - **The record is written off the main thread, atomically, and never delays the output** ([ADR 0006](0006-extensibility-and-live-performance.md) performance rules 1-3). When go-lives come faster than writes, only the latest is written.
