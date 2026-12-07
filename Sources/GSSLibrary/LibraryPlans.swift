@@ -55,17 +55,16 @@ extension Library {
     public var plansFolder: URL { folder.appendingPathComponent("Plans") }
 
     /// Writes a valid plan atomically to the file found to hold its `id`, or else to
-    /// `Plans/<slug>-<8 hex of id>.plan.json`. An invalid plan throws and nothing is written.
+    /// `Plans/<slug>-<8 hex of id>.plan.json`. An invalid plan throws and nothing is written. `checking` is as for songs.
     @discardableResult
-    public func save(_ plan: Plan) throws -> URL {
+    public func save(_ plan: Plan, checking: SaveCheck? = nil) throws -> URL {
         try plan.validate()
         let name = "\(Self.slug(plan.title, fallback: "plan"))-\(plan.id.uuidString.lowercased().prefix(8)).plan.json"
         let found = try file(holding: plan.id, in: plansFolder, kind: "plan", expected: name, holdsAnotherID: { _ in false }) {
             (try? Plan.decode(from: $0))?.id
         }
         let url = plansFolder.appendingPathComponent(found ?? name)
-        try plan.encoded().write(to: url, options: .atomic)
-        return url
+        return try write(plan.encoded(), to: url, id: plan.id, checking: checking)
     }
 
     /// Reads and validates the plan file at `url`.

@@ -83,6 +83,6 @@ extension MainWindowController {
     func show(_ failure: AppAlert) {
         let alert = NSAlert()
         (alert.messageText, alert.informativeText) = (failure.title, failure.message)
-        if let window, window.isVisible { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if let window, window.isVisible, !showsAlertsModally { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 }
