@@ -54,7 +54,7 @@ public struct ConflictVersions: Equatable, Sendable {
     init(_ conflict: SaveConflict) { (self.conflict, disk, mine) = (conflict, Self.read(conflict.file, conflict), Self.read(conflict.copy, conflict)) }
 
     /// The item of `conflict` in `file`: gone when no file holds it, failed when the file cannot be read or decoded.
-    private static func read(_ file: URL, _ conflict: SaveConflict) -> Side {
+    static func read(_ file: URL, _ conflict: SaveConflict) -> Side {
         guard FileManager.default.fileExists(atPath: file.path) else { return .gone }
         guard let version = try? version(ConflictKind(conflict), Data(contentsOf: file)) else { return .failed }
         return version.header.id == conflict.id ? .version(version) : .gone

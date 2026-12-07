@@ -233,6 +233,9 @@ public typealias ScreenID = UInt32
     @Published public private(set) var conflictVersions: ConflictVersions?
     /// Counts compare reads, so a read that finishes after a newer one is dropped.
     private var compareLoads = 0
+    /// Whether the service on air shows another version than the one Keep My Version kept in its file: saving it is refused until it is opened
+    /// again, so it never writes over the version kept.
+    private var showsReplacedService = false
     /// Moves a discarded or replaced library file to the Trash, on `fileQueue`; tests use a folder of their own.
     private let trash: @Sendable (URL) throws -> Void
     /// Where such a file goes, in a folder per library, when its volume has no Trash; nil throws instead.
@@ -721,38 +724,54 @@ public typealias ScreenID = UInt32
         guard choice == .keepMine || !waitsForOffAir(id) else { return alert = AppAlert(title: Strings.text("Resolve this conflict after the service is off air."), message: "") }
         let check = saveCheck, trash = trash, discarded = discarded, format = Strings.text("%@ (copy)")
         saveInOrder { [weak self] in
-            self?.write("The conflict could not be resolved.", {
-                try Library.open($0).resolve(conflict, choice, title: { String(format: format, $0) }, checking: check, trash: trash, discarded: discarded)
-            }) { [weak self] onDisk in
+            self?.write("The conflict could not be resolved.", { folder -> (Bool, ConflictVersions.Version?) in
+                // The version kept at the item's id: the copy's with Keep My Version, read before it goes, else the file's when it holds the item.
+                let mine = choice == .keepMine ? ConflictVersions.read(conflict.copy, conflict).version : nil
+                let onDisk = try Library.open(folder).resolve(conflict, choice, title: { String(format: format, $0) }, checking: check, trash: trash, discarded: discarded)
+                return (onDisk, mine ?? (onDisk ? ConflictVersions.read(conflict.file, conflict).version : nil))
+            }) { [weak self] onDisk, kept in
                 guard let self else { return }
                 let name = onDisk || choice == .keepBoth ? choice.rawValue : choice == .keepMine ? "restoreMine" : "discardMine"
                 self.diagnostics.record(DiagnosticEvent(name: "conflictResolved", kind: ConflictKind(conflict).journal, activity: name), .library)
                 self.conflicts[id] = nil
-                if choice != .keepMine, self.program.plan.id == id {
+                // The open service, prepared song and program show the version kept. Keep Version on Disk and Keep Both reopen the item from its
+                // file, which records its bytes, or start anew when Keep Version on Disk leaves no file; Keep Both with no file holding the item keeps
+                // what is open beside the new item. Keep My Version shows the copy's version, which a reopened item no longer holds.
+                let reopens = choice != .keepMine && (onDisk || choice == .keepDisk), mine = choice == .keepMine ? kept : nil
+                if self.program.plan.id == id, reopens || mine.map({ $0 != .plan(self.program.plan) }) == true {
                     // Gone on air since asked: the service on air stays, still recorded in conflict, so a save of it writes a copy, never over the files.
-                    if self.isOnAir { self.alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
+                    if self.isOnAir {
+                        self.alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "")
+                        if mine != nil { self.showsReplacedService = true }
+                    }
+                    else if case .plan(let plan)? = mine { self.loadService { _ in (plan, conflict.file, nil) } }
                     else { self.perform(onDisk ? .openService(conflict.file) : .newService) }
                 }
-                if choice != .keepMine, self.song.id == id, self.openSongFile != nil { self.perform(onDisk ? .openLibrarySong(conflict.file) : .loadSong(SampleSong.song)) }
-                if choice != .keepMine, onDisk, self.program.songs[id] != nil || self.program.presentations[id] != nil { self.reloadKept(conflict) }
+                if reopens, self.song.id == id, self.openSongFile != nil { self.perform(onDisk ? .openLibrarySong(conflict.file) : .loadSong(SampleSong.song)) }
+                if case .song(let song)? = mine, self.song.id == id, self.song != song { self.load(song) }
+                if let kept { self.reloadKept(kept) }
                 self.openLibraryIndex()
             }
         }
     }
 
-    /// Puts the version kept in the file of a song or presentation of the service into the program, read on `fileQueue`, so its editor shows it.
-    private func reloadKept(_ conflict: SaveConflict) {
-        readInOrder({ try ConflictVersions.version(ConflictKind(conflict), Data(contentsOf: conflict.file)) }) { [weak self] read in
-            guard let self else { return }
-            // A change to the live plan never changes the slide on air (ADR 0013, section 3): on air, the service keeps its version until reopened.
-            guard !self.isOnAir else { return self.alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
-            switch try? read.get() {
-            case .song(let song)? where self.program.songs[song.id] != nil: self.rebuildProgram(songs: self.program.songs.merging([song.id: song]) { $1 })
-            case .presentation(let deck)? where self.program.presentations[deck.id] != nil: self.rebuildProgram(presentations: self.program.presentations.merging([deck.id: deck]) { $1 })
-            default: break
-            }
+    /// Puts the version kept of a song or presentation of the service into the program, so its editor shows it.
+    private func reloadKept(_ kept: ConflictVersions.Version) {
+        var (songs, decks) = (program.songs, program.presentations)
+        switch kept {
+        case .song(let song) where songs[song.id] != nil: songs[song.id] = song
+        case .presentation(let deck) where decks[deck.id] != nil: decks[deck.id] = deck
+        default: return
         }
+        guard songs != program.songs || decks != program.presentations else { return }
+        // A change to the live plan never changes the slide on air (ADR 0013, section 3): on air, the service keeps its version until reopened.
+        guard !isOnAir else { return alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
+        rebuildProgram(songs: songs, presentations: decks)
     }
+
+    /// Tells the operator a change of an item in conflict, asked for before its conflict was found and applied after, was not made: only the
+    /// version in its copy is kept (ADR 0013, section 2).
+    private func changeRefused() { alert = AppAlert(title: Strings.text("Resolve the conflict in Prepare before you change this item."), message: "") }
 
     /// Reads both versions of a conflict for `compareConflict`.
     private func compareConflict(_ id: UUID) {
@@ -825,6 +844,7 @@ public typealias ScreenID = UInt32
     /// Without it, the save runs with `saveInOrder`, then writes the plan like `saveSong`.
     func saveService(waiting: Bool = false) {
         guard conflicts[program.plan.id] == nil else { return savePaused(program.plan.id) }
+        guard !showsReplacedService else { return alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
         guard waiting else { return saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested) } }
         writeService(program.plan, waiting: true)
     }
@@ -944,7 +964,7 @@ public typealias ScreenID = UInt32
         library("The service could not be opened.") { resolved = try resolution.get() }
         diagnostics.record(DiagnosticEvent(name: "serviceOpened", item: plan.id.uuidString.lowercased()), .library)
         perform(.openPlan(plan, songs: resolved.compactMap { $0.song?.song }, presentations: resolved.compactMap { $0.presentation?.presentation }))
-        (serviceFile, hasUnsavedServiceChanges) = (file, false)
+        (serviceFile, hasUnsavedServiceChanges, showsReplacedService) = (file, false, false)
         let lines = resolved.filter { $0.problem != nil }.map { item in
             String(format: Strings.text(item.song == nil ? "“%@” is not in the library." : "“%@” uses an arrangement its song does not have."),
                    item.item.title ?? item.song?.song.title ?? item.item.id)
@@ -975,7 +995,7 @@ public typealias ScreenID = UInt32
 
     /// Adds a song or presentation item to the plan after the live item (first when nothing is on air) or at the end, keeping the live slide and the preview.
     private func add(_ item: PlanItem, _ position: ServicePosition, songs: [UUID: Song] = [:], presentations: [UUID: Presentation] = [:]) {
-        guard conflicts[program.plan.id] == nil else { return }
+        guard conflicts[program.plan.id] == nil else { return changeRefused() }
         var plan = program.plan
         let index = position == .end ? plan.items.count : liveItem.map { $0 + 1 } ?? 0
         plan.items.insert(item, at: index)
@@ -1266,6 +1286,7 @@ public typealias ScreenID = UInt32
     /// Stores a background of the prepared song, as `setSongBackground` describes; a section the song no longer has changes nothing.
     private func storeSongBackground(_ section: String?, _ value: ThemeBackground?) {
         guard section.map({ id in song.sections.contains { $0.id == id } }) ?? true else { return }
+        guard conflicts[song.id] == nil else { return changeRefused() }
         var backgrounds = song.backgrounds ?? SongBackgrounds()
         if let section {
             var sections = backgrounds.sections ?? [:]

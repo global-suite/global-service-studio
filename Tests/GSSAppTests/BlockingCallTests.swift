@@ -18,8 +18,8 @@ final class BlockingCallTests: XCTestCase {
     /// Each reviewed call: its file in `Sources/GSSApp`, the call, how many times it appears, and why it is there. The counts of a file and call add up.
     private let reviewed: [(file: String, call: String, count: Int, reason: String)] = [
         ("Diagnostics.swift", "a file opened for writing", 1, "DiagnosticJournal.write appends an event on the journal's own queue (ADR 0014)"),
-        ("AppState.swift", "Data(contentsOf:)", 4, "reads songs, presentations and templates added to or starting a service, and the version a conflict kept, in readInOrder or loadService closures, on fileQueue"),
-        ("ConflictView.swift", "Data(contentsOf:)", 1, "ConflictVersions.init reads both versions of a conflict, run only by compareConflict in a readInOrder closure, on fileQueue"),
+        ("AppState.swift", "Data(contentsOf:)", 3, "reads songs, presentations and templates added to or starting a service, in readInOrder or loadService closures, on fileQueue"),
+        ("ConflictView.swift", "Data(contentsOf:)", 1, "ConflictVersions.read, run only by compareConflict in a readInOrder closure and by resolveConflict in a write closure, on fileQueue"),
         ("AppState.swift", "SaveCheck.read(from:)", 3, "reads the songs and services the operator opens, including the one Resume Service reads again, in readInOrder or loadService closures, on fileQueue"),
         ("AppState.swift", "Library.open", 9, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
         ("AppState.swift", "Library.open", 1, "chosenLibrary, run by loadPresentations and loadPlans on fileQueue and by loadMedia on mediaQueue"),

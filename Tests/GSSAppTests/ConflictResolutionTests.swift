@@ -207,6 +207,7 @@ import XCTest
         state.perform(.addToService(songURL, position: .end))
         settle(state)
         XCTAssertEqual(state.program.plan, plan, "adds to the service are refused")
+        XCTAssertEqual(state.alert?.title, Strings.text("Resolve the conflict in Prepare before you change this item."), "and the operator is told")
         state.perform(.setMode(.live))
         state.perform(.saveService)
         XCTAssertEqual(state.alert?.title, Strings.text("Saving is paused until you resolve the conflict in Prepare."), "a refused Save tells the operator, in Live too")
@@ -374,5 +375,92 @@ import XCTest
         XCTAssertEqual(state.conflicts, [:])
         let kept = discarded.appendingPathComponent(try Library.open(state.libraryFolder).id.uuidString.lowercased())
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(at: kept, includingPropertiesForKeys: nil).map { try Plan.decode(from: Data(contentsOf: $0)).title }, ["My Edit"])
+    }
+
+    private func line(_ song: Song) -> String? { song.sections.first?.lines.first?.text["en"] }
+
+    /// A song in conflict: edited to "My line" in the app and changed to "Disk line" outside it, then saved. Returns its file.
+    private func songInConflict(_ state: AppState) throws -> URL {
+        let url = try Library.open(state.libraryFolder).save(hymn)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        state.perform(.setLines(sectionID: "v1", lines: ["My line"]))
+        try Song(id: hymn.id, title: "Disk Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Disk line"])])]).encoded().write(to: url)
+        state.perform(.saveSong)
+        settle(state, turns: 3)
+        XCTAssertNotNil(state.conflicts[hymn.id])
+        return url
+    }
+
+    /// Keep My Version after the song was opened again from its file shows the version kept, so the next save never writes the disk version back.
+    func testKeepMyVersionAfterReopeningTheSongKeepsMyVersion() throws {
+        let (state, _, _) = try serviceInConflict()
+        let url = try songInConflict(state)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        state.perform(.resolveConflict(hymn.id, .keepMine))
+        settle(state, turns: 4)
+        XCTAssertEqual(line(state.song), "My line")
+        XCTAssertEqual(state.program.songs[hymn.id].flatMap(line), "My line", "the service shows it too")
+        state.perform(.saveSong)
+        settle(state, turns: 3)
+        XCTAssertEqual(line(try Song.decode(from: Data(contentsOf: url))), "My line")
+    }
+
+    /// The same for a service opened again from its file.
+    func testKeepMyVersionAfterReopeningTheServiceKeepsMyVersion() throws {
+        let (state, url, _) = try serviceInConflict()
+        state.perform(.openService(url))
+        settle(state)
+        resolve(state, .keepMine)
+        XCTAssertEqual(state.program.plan.title, "My Edit")
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent())[url.lastPathComponent], "My Edit")
+    }
+
+    /// On air, the reopened service stays as it is, and saving it is refused until it is opened again, so it never writes over the version kept.
+    func testKeepMyVersionOnAirNeverLetsTheReopenedServiceWriteOverIt() throws {
+        let (state, url, _) = try serviceInConflict()
+        state.perform(.openService(url))
+        settle(state)
+        state.perform(.nextSlide)
+        resolve(state, .keepMine)
+        XCTAssertEqual(state.program.plan.title, "Disk", "what is on air stays")
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent())[url.lastPathComponent], "My Edit")
+        XCTAssertEqual(state.alert?.title, Strings.text("Open the service again once it is off air to see the version kept."))
+    }
+
+    /// A background chosen while the conflicting save runs is refused, never kept only in memory, and the operator is told.
+    func testABackgroundChosenWhileTheConflictingSaveRunsIsRefused() throws {
+        let (state, _, _) = try serviceInConflict()
+        let url = try Library.open(state.libraryFolder).save(hymn)
+        let image = FileManager.default.temporaryDirectory.appendingPathComponent("ConflictResolutionTests-\(UUID().uuidString).png")
+        addTeardownBlock { try? FileManager.default.removeItem(at: image) }
+        try Data("invented image".utf8).write(to: image)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        try Song(id: hymn.id, title: "Disk Hymn", language: "en", sections: hymn.sections).encoded().write(to: url)
+        state.perform(.saveSong)
+        state.fileQueue.sync {}
+        let started = expectation(description: "the save's write is queued")
+        DispatchQueue.main.async { started.fulfill() }
+        wait(for: [started], timeout: 10)
+        state.perform(.setSongBackground(section: nil, file: image))
+        settle(state, turns: 4)
+        let copy = try XCTUnwrap(state.conflicts[hymn.id]).copy
+        XCTAssertEqual(try Song.decode(from: Data(contentsOf: copy)).backgrounds, state.song.backgrounds)
+        XCTAssertEqual(state.alert?.title, Strings.text("Resolve the conflict in Prepare before you change this item."))
+    }
+
+    /// Keep Both with a file on disk that cannot be read keeps the open service: it is the side kept beside the new copy.
+    func testKeepBothWithAnUnreadableFileKeepsTheOpenService() throws {
+        let (state, url, _) = try serviceInConflict()
+        try Data("not json".utf8).write(to: url)
+        resolve(state, .keepBoth)
+        XCTAssertEqual(state.conflicts, [:])
+        XCTAssertEqual(state.program.plan.title, "My Edit")
     }
 }
