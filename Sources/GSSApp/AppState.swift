@@ -302,7 +302,9 @@ public typealias ScreenID = UInt32
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil),
-                trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }, discarded: URL? = AppState.discardedFolder) {
+                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = AppState.discardedFolder) {
+        // The Trash is the default in the body, not the parameter: Swift 6.1 (CI) crashes lowering a throwing closure as a default argument.
+        let trash = trash ?? { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
         (self.indexURL, self.indexQueue, self.diagnostics, self.recovery, self.trash, self.discarded) = (indexURL, indexQueue, diagnostics, recovery, trash, discarded)
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
