@@ -131,6 +131,7 @@ import XCTest
         state.perform(.resolveConflict(song.id, .keepDisk))
         settle(state, turns: 4)
         XCTAssertEqual(state.song.title, "Disk Hymn")
+        XCTAssertEqual(state.program.songs[song.id]?.title, "Disk Hymn", "the service shows the version kept")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), [url.lastPathComponent])
         XCTAssertNil(state.conflicts[song.id])
     }
@@ -161,20 +162,67 @@ import XCTest
         XCTAssertTrue(try journal(diagnostics).contains(#""activity":"keepBoth","kind":"service","name":"conflictResolved""#))
     }
 
-    func testASaveInConflictRewritesItsCopyAndEveryCopyGoesToTheTrash() throws {
+    func testEveryCopyOfAnItemGoesToTheTrash() throws {
         let (state, url, _) = try serviceInConflict()
-        state.perform(.setServiceInfo(title: "Second Edit", date: "2026-11-15"))
-        state.perform(.saveService)
-        settle(state, turns: 3)
-        XCTAssertEqual(Set(try titles(in: url.deletingLastPathComponent()).values), ["Disk", "Second Edit"], "the app's copy is rewritten")
         let older = url.deletingLastPathComponent().appendingPathComponent(url.deletingPathExtension().deletingPathExtension().lastPathComponent + " (conflict 2099-01-01 000000).plan.json")
         try Plan(id: state.program.plan.id, title: "Older", date: "2026-11-15", items: []).encoded().write(to: older)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: older.path)
         state.perform(.openLibraryIndex)
         settle(state)
         resolve(state, .keepMine)
-        XCTAssertEqual(try titles(in: url.deletingLastPathComponent()), [url.lastPathComponent: "Second Edit"], "the newest copy by date is kept")
-        XCTAssertEqual(Set(try titles(in: trash).values), ["Disk", "Second Edit", "Older"])
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent()), [url.lastPathComponent: "My Edit"], "the newest copy by date is kept")
+        XCTAssertEqual(Set(try titles(in: trash).values), ["Disk", "My Edit", "Older"])
+    }
+
+    /// The files of a folder with their bytes, by name.
+    private func contents(of folder: URL) throws -> [String: Data] {
+        Dictionary(uniqueKeysWithValues: try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).map { ($0.lastPathComponent, try Data(contentsOf: $0)) })
+    }
+
+    /// The conflict view replaces the editor of an item in conflict, and the state refuses every edit and save of it: no new copy, nothing changes.
+    func testAnItemInConflictCannotBeEditedOrSaved() throws {
+        let (state, url, _) = try serviceInConflict()
+        let songURL = try Library.open(state.libraryFolder).save(hymn)
+        state.perform(.openLibrarySong(songURL))
+        settle(state)
+        try Song(id: hymn.id, title: "Disk Hymn", language: "en", sections: hymn.sections).encoded().write(to: songURL)
+        state.perform(.saveSong)
+        settle(state, turns: 3)
+        XCTAssertNotNil(state.conflicts[hymn.id])
+        let (plan, song) = (state.program.plan, state.song), folders = [url.deletingLastPathComponent(), songURL.deletingLastPathComponent()], files = try folders.map(contents)
+        let commands: [AppCommand] = [.setLines(sectionID: "v1", lines: ["Blocked"]), .addSection(kind: .chorus, at: 1), .insertArrangementItem(sectionID: "v1", at: 1), .saveSong,
+                                      .setServiceInfo(title: "Blocked", date: "2026-11-15"), .insertPlanItem(PlanItem(id: "p2", kind: .header, title: "Blocked"), at: 1),
+                                      .removePlanItem(at: 0), .updatePlanItem(at: 0, PlanItem(id: "p1", kind: .song, title: "Blocked", song: hymn.id)),
+                                      .addToService(songURL, position: .end), .saveService]
+        for command in commands { state.perform(command) }
+        state.saveService(waiting: true)
+        settle(state, turns: 3)
+        XCTAssertEqual(state.program.plan, plan)
+        XCTAssertEqual(state.song, song)
+        XCTAssertFalse(state.hasUnsavedServiceChanges)
+        XCTAssertEqual(try folders.map(contents), files, "no new copy, nothing changed")
+    }
+
+    /// The compare view's two versions are read off the main thread; a request for another item drops an older read, and with the file gone
+    /// only the operator's version is there.
+    func testBothVersionsOfAConflictAreReadForTheCompareView() throws {
+        let (state, _, _) = try serviceInConflict()
+        let id = state.program.plan.id
+        state.perform(.compareConflict(id))
+        settle(state)
+        XCTAssertEqual(state.conflictVersions?.conflict, state.conflicts[id])
+        guard case .plan(let disk)? = state.conflictVersions?.disk, case .plan(let mine)? = state.conflictVersions?.mine else { return XCTFail("no versions") }
+        XCTAssertEqual([disk.title, mine.title], ["Disk", "My Edit"])
+        state.perform(.compareConflict(id))
+        state.perform(.compareConflict(UUID()))
+        settle(state)
+        XCTAssertNil(state.conflictVersions, "the older read is dropped")
+        let (removed, _, _) = try serviceInConflict(removed: true)
+        removed.perform(.compareConflict(removed.program.plan.id))
+        settle(removed)
+        XCTAssertNil(removed.conflictVersions?.disk)
+        guard case .plan(let restored)? = removed.conflictVersions?.mine else { return XCTFail("no version of the operator") }
+        XCTAssertEqual(restored.title, "My Edit")
     }
 
     func testKeepBothRetriedAfterAFailureMakesOneNewService() throws {

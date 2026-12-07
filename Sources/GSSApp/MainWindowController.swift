@@ -130,9 +130,12 @@ struct ModeContent: View {
     @ViewBuilder private var content: some View {
         if state.mode == .live { LiveView(state: state, appearance: appearance) }
         else {
+            let runSheet = showsRunSheet && !state.program.plan.items.isEmpty
             VStack(spacing: 0) {
                 if !state.program.plan.items.isEmpty { PrepareViewBar(showsRunSheet: $showsRunSheet).background(appearance.window.color) }
-                if showsRunSheet && !state.program.plan.items.isEmpty { RunSheetView(state: state, appearance: appearance) }
+                // An item in conflict cannot be edited: its compare view replaces the editor until the operator chooses (ADR 0013, section 2).
+                if let conflict = state.conflictInPrepare(runSheet: runSheet) { ConflictView(state: state, appearance: appearance, id: conflict) }
+                else if runSheet { RunSheetView(state: state, appearance: appearance) }
                 else if let item = state.selectedPlanItem, state.program.plan.items.indices.contains(item) { PlanItemEditor(state: state, appearance: appearance, index: item) }
                 else { PrepareView(state: state, appearance: appearance) }
             }

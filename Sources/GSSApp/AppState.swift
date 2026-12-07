@@ -127,6 +127,9 @@ public enum AppCommand: Equatable, Sendable {
 
     /// Resolves the conflict of the item with this id in `conflicts` (ADR 0013, section 2); Keep My Version is asked for only after the operator confirms.
     case resolveConflict(UUID, ConflictChoice)
+    /// Reads both versions of the item in conflict with this id into `conflictVersions`, on `fileQueue` after the saves asked for before it, for the
+    /// conflict view; a newer request, or a change of its conflict meanwhile, drops it, and an item not in conflict clears them.
+    case compareConflict(UUID)
 }
 
 /// A file of the library the list cannot show, with the localized reason.
@@ -226,6 +229,10 @@ public typealias ScreenID = UInt32
     @Published public private(set) var conflicts: [UUID: SaveConflict] = [:]
     /// Counts conflict lists, so a list that finishes after a newer one is dropped.
     private var conflictLoads = 0
+    /// The two versions the conflict view compares (`compareConflict`), nil until read.
+    @Published public private(set) var conflictVersions: ConflictVersions?
+    /// Counts compare reads, so a read that finishes after a newer one is dropped.
+    private var compareLoads = 0
     /// Moves a discarded or replaced library file to the Trash, on `fileQueue`; tests use a folder of their own.
     private let trash: @Sendable (URL) throws -> Void
     /// Where such a file goes, in a folder per library, when its volume has no Trash; nil throws instead.
@@ -347,6 +354,7 @@ public typealias ScreenID = UInt32
     /// Applies a command; moves outside the song and words that leave a part empty are ignored, other moves end a clear. Clear All also clears the background.
     /// The audience output shows only with a display chosen, and clearing the display hides it.
     public func perform(_ command: AppCommand) {
+        guard !editsItemInConflict(command) else { return }
         performing += 1
         let before = performing == 1 ? (index: programIndex, cleared: isCleared, outputs: outputsShown) : nil
         if before != nil { diagnostics.watchdog.setActivity(command.diagnosticName) }
@@ -502,6 +510,7 @@ public typealias ScreenID = UInt32
             (resumeOffer, resumeProblems) = (nil, nil)
             if holdsRecord, !isResuming { releaseRecord() }
         case .resolveConflict(let id, let choice): resolveConflict(id, choice)
+        case .compareConflict(let id): compareConflict(id)
         default: performService(command)
         }
     }
@@ -602,6 +611,17 @@ public typealias ScreenID = UInt32
         case .nextSlide, .previousSlide, .goToSlide, .clearSlide, .clearAll, .setBackground, .clearBackground, .playFullScreen, .stopVideo,
              .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem, .setPresentationScaling: return true
         default: return false
+        }
+    }
+
+    /// Whether a command edits or saves the prepared song, the service or a presentation while it is in `conflicts`: it is refused, so nothing of
+    /// it changes until the conflict view resolves it (ADR 0013, section 2). Adds to the service are refused by `add`, its saves by `saveService`.
+    private func editsItemInConflict(_ command: AppCommand) -> Bool {
+        switch command {
+        case .setLines, .moveArrangementItem, .insertArrangementItem, .removeArrangementItem, .addSection, .setSongBackground, .saveSong: conflicts[song.id] != nil
+        case .setServiceInfo, .movePlanItem, .removePlanItem, .insertPlanItem, .updatePlanItem: conflicts[program.plan.id] != nil
+        case .setPresentationScaling(let id, _): conflicts[id] != nil
+        default: false
         }
     }
 
@@ -706,8 +726,32 @@ public typealias ScreenID = UInt32
                     else { self.perform(onDisk ? .openService(conflict.file) : .newService) }
                 }
                 if choice != .keepMine, self.song.id == id, self.openSongFile != nil { self.perform(onDisk ? .openLibrarySong(conflict.file) : .loadSong(SampleSong.song)) }
+                if choice != .keepMine, onDisk, self.program.songs[id] != nil || self.program.presentations[id] != nil { self.reloadKept(conflict) }
                 self.openLibraryIndex()
             }
+        }
+    }
+
+    /// Puts the version kept in the file of a song or presentation of the service into the program, read on `fileQueue`, so its editor shows it.
+    private func reloadKept(_ conflict: SaveConflict) {
+        readInOrder({ try ConflictVersions.version(conflict.kind, Data(contentsOf: conflict.file)) }) { [weak self] read in
+            guard let self else { return }
+            switch try? read.get() {
+            case .song(let song)? where self.program.songs[song.id] != nil: self.rebuildProgram(songs: self.program.songs.merging([song.id: song]) { $1 })
+            case .presentation(let deck)? where self.program.presentations[deck.id] != nil: self.rebuildProgram(presentations: self.program.presentations.merging([deck.id: deck]) { $1 })
+            default: break
+            }
+        }
+    }
+
+    /// Reads both versions of a conflict for `compareConflict`.
+    private func compareConflict(_ id: UUID) {
+        compareLoads += 1
+        let load = compareLoads
+        guard let conflict = conflicts[id] else { return conflictVersions = nil }
+        readInOrder({ try ConflictVersions(conflict) }) { [weak self] read in
+            guard let self, load == self.compareLoads, self.conflicts[id] == conflict else { return }
+            self.conflictVersions = try? read.get()
         }
     }
 
@@ -767,6 +811,7 @@ public typealias ScreenID = UInt32
     /// replaced, as the save there was before: it waits for this one atomic write, so a failed save refuses the replacement (S1c).
     /// Without it, the save runs with `saveInOrder`, then writes the plan like `saveSong`.
     func saveService(waiting: Bool = false) {
+        guard conflicts[program.plan.id] == nil else { return }
         guard waiting else { return saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested) } }
         writeService(program.plan, waiting: true)
     }
@@ -915,6 +960,7 @@ public typealias ScreenID = UInt32
 
     /// Adds a song or presentation item to the plan after the live item (first when nothing is on air) or at the end, keeping the live slide and the preview.
     private func add(_ item: PlanItem, _ position: ServicePosition, songs: [UUID: Song] = [:], presentations: [UUID: Presentation] = [:]) {
+        guard conflicts[program.plan.id] == nil else { return }
         var plan = program.plan
         let index = position == .end ? plan.items.count : liveItem.map { $0 + 1 } ?? 0
         plan.items.insert(item, at: index)

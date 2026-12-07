@@ -37,7 +37,7 @@ Status: the record and the unclean-exit marker exist (`Sources/GSSApp/Recovery.s
 
 ### 2. Autosave with a conflict check
 
-Status: the conflict check is built (`Sources/GSSLibrary/SaveCheck.swift`, issue #184): a save of a song, service or presentation whose file changed, is gone or was never read writes a conflict copy beside it and tells the operator. The items in conflict are listed from those copies, and each is resolved by keeping the version on disk, the operator's or both, with what is discarded or replaced moved to the Trash; the conflict view (design B, a side-by-side compare that replaces the editor) is pending, and autosave is pending.
+Status: the conflict check is built (`Sources/GSSLibrary/SaveCheck.swift`, issue #184): a save of a song, service or presentation whose file changed, is gone or was never read writes a conflict copy beside it and tells the operator. The items in conflict are listed from those copies, and each is resolved by keeping the version on disk, the operator's or both, with what is discarded or replaced moved to the Trash. The conflict view is built (design B of `design/save-conflict/`, `Sources/GSSApp/ConflictView.swift`): a side-by-side compare that replaces the editor of the item, which cannot be edited or saved until resolved. Autosave is pending.
 
 - **The open service and every editor save automatically** a short moment after the last edit, and at once when the operator leaves the item, closes the window or quits. Save stays as a command that writes immediately.
 - **Writes stay atomic** and use the library's existing save for each kind of item.

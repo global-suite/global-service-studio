@@ -41,7 +41,7 @@ import XCTest
         return try String(contentsOf: journal.folder.appendingPathComponent("journal.jsonl"), encoding: .utf8)
     }
 
-    func testAChangedFileIsNeverOverwrittenUntilTheServiceIsReopened() throws {
+    func testAChangedFileIsNeverOverwrittenWhileInConflict() throws {
         let (state, url, diagnostics) = try openedService()
         let outside = try writeOutside(Plan(id: state.program.plan.id, title: "Changed Elsewhere", items: []).encoded(), url)
         save(state, title: "First Edit")
@@ -56,11 +56,11 @@ import XCTest
         XCTAssertFalse(events.contains("Edit") || events.contains("Invented") || events.contains("conflict "), "no title or path")
         save(state, title: "Second Edit")
         XCTAssertEqual(try Data(contentsOf: url), outside, "a second save in conflict does not touch it either")
-        XCTAssertEqual(try copies(of: url).map { try Plan.decode(from: Data(contentsOf: $0)).title }, ["Second Edit"], "it rewrites the app's copy")
+        XCTAssertEqual(try copies(of: url).map { try Plan.decode(from: Data(contentsOf: $0)).title }, ["First Edit"], "nor the app's copy: the service is not edited until resolved")
         state.perform(.openService(url))
         settle(state)
         save(state, title: "After Reopening")
-        XCTAssertEqual(try Plan.decode(from: Data(contentsOf: url)), state.program.plan, "once reopened, the file is saved over")
+        XCTAssertEqual(try Data(contentsOf: url), outside, "reopening does not resolve the conflict")
         XCTAssertEqual(try copies(of: url).count, 1)
     }
 

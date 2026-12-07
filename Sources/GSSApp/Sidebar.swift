@@ -25,7 +25,10 @@ struct Sidebar: View {
                 }
                 ForEach(state.librarySongs, id: \.url) { song in
                     // The open song is the selected row: accent fill from the list, and bold so it does not rely on color.
-                    Label(song.title, systemImage: "music.note").fontWeight(song.url == state.openSongFile ? .semibold : .regular).lineLimit(1).tag(song.url)
+                    HStack(spacing: 6) {
+                        Label(song.title, systemImage: "music.note").fontWeight(song.url == state.openSongFile ? .semibold : .regular).lineLimit(1)
+                        if state.conflicts[song.id] != nil { Spacer(minLength: 4); ConflictMark() }
+                    }.tag(song.url)
                         .contextMenu {
                             Button(Strings.text("Add as Next Item")) { state.perform(.addToService(song.url, position: .next)) }
                             Button(Strings.text("Add to End of Service")) { state.perform(.addToService(song.url, position: .end)) }
@@ -42,10 +45,12 @@ struct Sidebar: View {
     /// A plan item: headers in secondary text; clicking an item edits it in Prepare, and in Live previews its slides without putting them on air.
     private func serviceRow(_ item: Int) -> some View {
         let isHeader = state.program.plan.items[item].kind == .header, mark = item == state.liveItem ? "LIVE" : item == state.nextItem ? "NEXT" : nil
-        let isSelected = state.mode == .prepare && item == state.selectedPlanItem
+        let isSelected = state.mode == .prepare && item == state.selectedPlanItem, planItem = state.program.plan.items[item]
+        let isInConflict = [planItem.song, planItem.presentation].contains { $0.map { state.conflicts[$0] != nil } ?? false }
         return Button { state.perform(state.mode == .prepare ? .selectPlanItem(item) : .previewItem(item)) } label: { HStack(spacing: 6) {
             Text(state.program.title(of: item)).fontWeight(isHeader || isSelected ? .semibold : .regular).foregroundColor(isHeader ? .secondary : .primary).lineLimit(1)
             Spacer(minLength: 4)
+            if isInConflict { ConflictMark() }
             if let mark { Text(Strings.text(mark)).font(.system(size: 10, weight: .bold)).foregroundColor((mark == "LIVE" ? Appearance.live : Appearance.next).color) }
         }.contentShape(Rectangle()) }.buttonStyle(.plain)
         .listRowBackground(isSelected ? RoundedRectangle(cornerRadius: 5).fill(Appearance.controlHover.color).padding(.horizontal, 8) : nil)
@@ -79,6 +84,7 @@ struct Sidebar: View {
             Text(state.program.plan.title).lineLimit(1).truncationMode(.tail)
             if let date = ServiceDate.display(state.program.plan.date) { Text(date).foregroundColor(.secondary).lineLimit(1).layoutPriority(1) }
             if state.hasUnsavedServiceChanges { Text(Strings.text("Unsaved")).foregroundColor(.secondary).lineLimit(1).layoutPriority(1) }
+            if state.conflicts[state.program.plan.id] != nil { ConflictMark() }
             if state.isServiceLoading { ProgressView().controlSize(.small).accessibilityLabel(Strings.text("Loading the service…")) }
             Spacer(minLength: 4)
             addMenu
@@ -92,6 +98,7 @@ struct Sidebar: View {
                 HStack(spacing: 6) {
                     Label(stored.presentation.title, systemImage: "rectangle.on.rectangle").lineLimit(1)
                     Spacer(minLength: 4)
+                    if state.conflicts[stored.presentation.id] != nil { ConflictMark() }
                     Text(Strings.slideCount(stored.presentation.slides.count)).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).layoutPriority(1)
                 }
                 .contextMenu {
