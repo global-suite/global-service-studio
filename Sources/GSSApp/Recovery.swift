@@ -74,6 +74,9 @@ typealias PreviousRun = (uncleanExit: Bool, lastPosition: LivePosition?)
 public final class Recovery: Sendable {
     /// `~/Library/Application Support/GlobalServiceStudio/Recovery`, outside the library folder, so no sync tool copies it.
     static let defaultFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("GlobalServiceStudio/Recovery")
+    /// `~/Library/Application Support/GlobalServiceStudio/Discarded`: where a resolved conflict's discarded file goes on a volume without a
+    /// Trash, outside the library folder, so no sync tool copies it.
+    static let discardedFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("GlobalServiceStudio/Discarded")
 
     let folder: URL?
     let queue = DispatchQueue(label: "GSS recovery", qos: .utility)

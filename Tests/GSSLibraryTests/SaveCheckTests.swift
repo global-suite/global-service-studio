@@ -45,9 +45,9 @@ final class SaveCheckTests: XCTestCase {
         check.record(try check.read(from: url), of: url, id: plan.id)
         try FileManager.default.removeItem(at: url)
         let copies = [never, try conflictCopy { try library.save(edited, checking: check) }, try conflictCopy { try library.save(edited, checking: check) }]
-        XCTAssertEqual(Set(copies).count, 3, "each copy gets its own name, even within one second")
+        XCTAssertEqual(Set(copies).count, 2, "a conflict after a new read gets its own name, even within one second; a save still in conflict rewrites it")
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "a removed file is not written again")
-        XCTAssertEqual(try library.plans().plans.map(\.plan), [edited, edited, edited])
+        XCTAssertEqual(try library.plans().plans.map(\.plan), [edited, edited])
     }
 
     func testScalingEditsThePresentationAsReadAndAConflictKeepsItsFile() throws {

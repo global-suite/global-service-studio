@@ -56,12 +56,12 @@ import XCTest
         XCTAssertFalse(events.contains("Edit") || events.contains("Invented") || events.contains("conflict "), "no title or path")
         save(state, title: "Second Edit")
         XCTAssertEqual(try Data(contentsOf: url), outside, "a second save in conflict does not touch it either")
-        XCTAssertEqual(Set(try copies(of: url).map { try Plan.decode(from: Data(contentsOf: $0)).title }), ["First Edit", "Second Edit"])
+        XCTAssertEqual(try copies(of: url).map { try Plan.decode(from: Data(contentsOf: $0)).title }, ["Second Edit"], "it rewrites the app's copy")
         state.perform(.openService(url))
         settle(state)
         save(state, title: "After Reopening")
         XCTAssertEqual(try Plan.decode(from: Data(contentsOf: url)), state.program.plan, "once reopened, the file is saved over")
-        XCTAssertEqual(try copies(of: url).count, 2)
+        XCTAssertEqual(try copies(of: url).count, 1)
     }
 
     func testARemovedFileIsNotWrittenAgain() throws {
