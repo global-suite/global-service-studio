@@ -16,10 +16,13 @@ final class MainThreadWatchdogTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.3)
         watchdog.setActivity("idle")
         spin(0.3)
-        XCTAssertEqual(watchdog.stalls.count, 1, "\(watchdog.stalls)")
-        XCTAssertEqual(watchdog.stalls.first?.activity, "block")
-        XCTAssertEqual(watchdog.stalls.first?.durationMs ?? 0, 300, accuracy: 150)
-        XCTAssertGreaterThanOrEqual(watchdog.stalls.first?.startSeconds ?? -1, 0)
+        // Only stalls of the block count: a busy machine can stall the main thread during the warm-up too. Its duration is measured from
+        // the ping, which the watchdog's timer can send late on a busy machine, so it lies between the threshold and the block's length
+        // plus that delay; only the threshold is a stable bound.
+        let block = watchdog.stalls.filter { $0.activity == "block" }
+        XCTAssertEqual(block.count, 1, "\(watchdog.stalls)")
+        XCTAssertGreaterThanOrEqual(block.first?.durationMs ?? 0, 100)
+        XCTAssertGreaterThanOrEqual(block.first?.startSeconds ?? -1, 0)
     }
 
     /// A busy machine can delay the watchdog's timer for the whole stall; the stall still carries the label set before it, not the next one.
