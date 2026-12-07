@@ -19,7 +19,7 @@ final class BlockingCallTests: XCTestCase {
     private let reviewed: [(file: String, call: String, count: Int, reason: String)] = [
         ("Diagnostics.swift", "a file opened for writing", 1, "DiagnosticJournal.write appends an event on the journal's own queue (ADR 0014)"),
         ("AppState.swift", "Data(contentsOf:)", 4, "reads songs, presentations and templates added to or starting a service, and the version a conflict kept, in readInOrder or loadService closures, on fileQueue"),
-        ("ConflictView.swift", "Data(contentsOf:)", 2, "ConflictVersions.init reads both versions of a conflict, run only by compareConflict in a readInOrder closure, on fileQueue"),
+        ("ConflictView.swift", "Data(contentsOf:)", 1, "ConflictVersions.init reads both versions of a conflict, run only by compareConflict in a readInOrder closure, on fileQueue"),
         ("AppState.swift", "SaveCheck.read(from:)", 3, "reads the songs and services the operator opens, including the one Resume Service reads again, in readInOrder or loadService closures, on fileQueue"),
         ("AppState.swift", "Library.open", 9, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
         ("AppState.swift", "Library.open", 1, "chosenLibrary, run by loadPresentations and loadPlans on fileQueue and by loadMedia on mediaQueue"),

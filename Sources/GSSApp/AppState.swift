@@ -354,7 +354,7 @@ public typealias ScreenID = UInt32
     /// Applies a command; moves outside the song and words that leave a part empty are ignored, other moves end a clear. Clear All also clears the background.
     /// The audience output shows only with a display chosen, and clearing the display hides it.
     public func perform(_ command: AppCommand) {
-        guard !editsItemInConflict(command) else { return }
+        guard !editsItemInConflict(command) else { return command == .saveSong ? savePaused(song.id) : () }
         performing += 1
         let before = performing == 1 ? (index: programIndex, cleared: isCleared, outputs: outputsShown) : nil
         if before != nil { diagnostics.watchdog.setActivity(command.diagnosticName) }
@@ -693,15 +693,23 @@ public typealias ScreenID = UInt32
     }
 
     /// Tells the operator a save kept a file changed outside the app and wrote their version beside it, journals the kind of item, and lists the copy.
+    /// While an item is in conflict its copy holds the app's latest version (ADR 0013, section 2): a save that finds the conflict is followed by
+    /// one more, to the same copy, when the item was edited after that save was asked for (`savedCopy`); after that, its edits and saves are
+    /// refused until it is resolved. A conflict already listed is told once.
     private func savedElsewhere(_ conflict: SaveConflict) {
-        let name = conflict.file.lastPathComponent
-        let (kind, title) = name.hasSuffix(".plan.json") ? ("service", "The service was changed outside the app.")
-            : name.hasSuffix(".presentation.json") ? ("presentation", "The presentation was changed outside the app.") : ("song", "The song was changed outside the app.")
-        diagnostics.record(DiagnosticEvent(name: "saveConflict", kind: kind), .library)
+        guard conflicts[conflict.id] != conflict else { return }
+        diagnostics.record(DiagnosticEvent(name: "saveConflict", kind: ConflictKind(conflict).journal), .library)
         conflicts[conflict.id] = conflict
-        alert = AppAlert(title: Strings.text(title), message: String(format: Strings.text("The file was not overwritten. Your version was saved in the same folder as “%@”."),
+        alert = AppAlert(title: Strings.text(ConflictKind(conflict).title), message: String(format: Strings.text("The file was not overwritten. Your version was saved in the same folder as “%@”."),
                                                                      conflict.copy.lastPathComponent))
         openLibraryIndex()
+    }
+
+    /// Tells the operator a Save of item `id` in conflict is paused, also in Live, where the conflict view is not shown: their version is in its copy.
+    private func savePaused(_ id: UUID) {
+        guard let conflict = conflicts[id] else { return }
+        alert = AppAlert(title: Strings.text("Saving is paused until you resolve the conflict in Prepare."),
+                         message: String(format: Strings.text("The file was not overwritten. Your version was saved in the same folder as “%@”."), conflict.copy.lastPathComponent))
     }
 
     /// Resolves the conflict of item `id` on `fileQueue`, after the saves asked for before it, then journals the choice and the kind of item, never a
@@ -718,7 +726,7 @@ public typealias ScreenID = UInt32
             }) { [weak self] onDisk in
                 guard let self else { return }
                 let name = onDisk || choice == .keepBoth ? choice.rawValue : choice == .keepMine ? "restoreMine" : "discardMine"
-                self.diagnostics.record(DiagnosticEvent(name: "conflictResolved", kind: conflict.kind == "plan" ? "service" : conflict.kind, activity: name), .library)
+                self.diagnostics.record(DiagnosticEvent(name: "conflictResolved", kind: ConflictKind(conflict).journal, activity: name), .library)
                 self.conflicts[id] = nil
                 if choice != .keepMine, self.program.plan.id == id {
                     // Gone on air since asked: the service on air stays, still recorded in conflict, so a save of it writes a copy, never over the files.
@@ -734,8 +742,10 @@ public typealias ScreenID = UInt32
 
     /// Puts the version kept in the file of a song or presentation of the service into the program, read on `fileQueue`, so its editor shows it.
     private func reloadKept(_ conflict: SaveConflict) {
-        readInOrder({ try ConflictVersions.version(conflict.kind, Data(contentsOf: conflict.file)) }) { [weak self] read in
+        readInOrder({ try ConflictVersions.version(ConflictKind(conflict), Data(contentsOf: conflict.file)) }) { [weak self] read in
             guard let self else { return }
+            // A change to the live plan never changes the slide on air (ADR 0013, section 3): on air, the service keeps its version until reopened.
+            guard !self.isOnAir else { return self.alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
             switch try? read.get() {
             case .song(let song)? where self.program.songs[song.id] != nil: self.rebuildProgram(songs: self.program.songs.merging([song.id: song]) { $1 })
             case .presentation(let deck)? where self.program.presentations[deck.id] != nil: self.rebuildProgram(presentations: self.program.presentations.merging([deck.id: deck]) { $1 })
@@ -749,7 +759,7 @@ public typealias ScreenID = UInt32
         compareLoads += 1
         let load = compareLoads
         guard let conflict = conflicts[id] else { return conflictVersions = nil }
-        readInOrder({ try ConflictVersions(conflict) }) { [weak self] read in
+        readInOrder({ ConflictVersions(conflict) }) { [weak self] read in
             guard let self, load == self.compareLoads, self.conflicts[id] == conflict else { return }
             self.conflictVersions = try? read.get()
         }
@@ -799,6 +809,9 @@ public typealias ScreenID = UInt32
         write("The song could not be saved.", { folder in
             guard let index, index.library.folder == folder else { return (try Library.open(folder).save(song, checking: check), false) }
             return (try index.save(song, checking: check), true)
+        }, savedCopy: { [weak self] in
+            // Edits made while this save ran go into the copy too (`savedElsewhere`).
+            if let self, self.song.id == song.id, self.song != song { self.saveSong(self.song) }
         }) { [weak self] url, indexed in
             guard let self else { return }
             self.diagnostics.record(DiagnosticEvent(name: "songSaved", item: song.id.uuidString.lowercased()), .library)
@@ -811,7 +824,7 @@ public typealias ScreenID = UInt32
     /// replaced, as the save there was before: it waits for this one atomic write, so a failed save refuses the replacement (S1c).
     /// Without it, the save runs with `saveInOrder`, then writes the plan like `saveSong`.
     func saveService(waiting: Bool = false) {
-        guard conflicts[program.plan.id] == nil else { return }
+        guard conflicts[program.plan.id] == nil else { return savePaused(program.plan.id) }
         guard waiting else { return saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested) } }
         writeService(program.plan, waiting: true)
     }
@@ -819,7 +832,9 @@ public typealias ScreenID = UInt32
     private func writeService(_ requested: Plan, waiting: Bool = false) {
         let plan = program.plan.id == requested.id ? program.plan : requested, check = saveCheck
         write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan, checking: check) }, savedCopy: { [weak self] in
-            if let self, self.program.plan == plan { self.hasUnsavedServiceChanges = false }
+            guard let self else { return }
+            // Edits made while this save ran go into the copy too (`savedElsewhere`); reopening the service clears the unsaved mark first.
+            if self.program.plan == plan { self.hasUnsavedServiceChanges = false } else if self.program.plan.id == plan.id, self.hasUnsavedServiceChanges { self.writeService(self.program.plan) }
         }) { [weak self] file in
             guard let self else { return }
             self.diagnostics.record(DiagnosticEvent(name: "serviceSaved", item: plan.id.uuidString.lowercased()), .library)
@@ -1328,6 +1343,8 @@ public typealias ScreenID = UInt32
             guard let self, load == self.conflictLoads, case .success(let listed) = read else { return }
             let conflicts = Dictionary(listed.map { ($0.id, $0) }) { first, _ in first }
             if conflicts != self.conflicts { self.conflicts = conflicts }
+            // A version that could not be read is read again whenever the conflicts are listed.
+            if let shown = self.conflictVersions, shown.failed, conflicts[shown.conflict.id] != nil { self.compareConflict(shown.conflict.id) }
         }
     }
 

@@ -333,3 +333,5 @@
 /* Conflict view: note under Keep Both; %@ is the title the operator's version gets, such as “Hymn (copy)”. */ "Your version becomes a separate item, “%@”." = "Your version becomes a separate item, “%@”.";
 /* Conflict view: button under the operator's version that keeps it over the file on disk, after a question. */ "Keep My Version…" = "Keep My Version…";
 /* Conflict view: note under Keep My Version. */ "Replaces the one on disk, after you confirm." = "Replaces the one on disk, after you confirm.";
+/* Alert title when the operator saves a song, service or presentation whose save is in conflict; the message says where their version is. */ "Saving is paused until you resolve the conflict in Prepare." = "Saving is paused until you resolve the conflict in Prepare.";
+/* Conflict view: one side, the version on disk or the operator's, whose file could not be read. */ "This version could not be read." = "This version could not be read.";

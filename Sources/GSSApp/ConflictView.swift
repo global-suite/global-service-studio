@@ -2,8 +2,29 @@ import GSSCore
 import GSSLibrary
 import SwiftUI
 
-/// Both versions of an item in conflict (ADR 0013, section 2), read on `fileQueue`: the one in its file, nil when the file is gone or holds
-/// another item, and the operator's, in the conflict copy.
+/// The kind of item a conflict copy holds: the one mapping of `SaveConflict.kind` in the app, as `Library.resolve` maps it (anything but a song
+/// or a plan is a presentation).
+enum ConflictKind {
+    case song, plan, presentation
+    init(_ conflict: SaveConflict) { self = conflict.kind == "song" ? .song : conflict.kind == "plan" ? .plan : .presentation }
+
+    /// The kind journaled, and the English title of the alert and the conflict view.
+    var journal: String { self == .plan ? "service" : self == .song ? "song" : "presentation" }
+    var title: String {
+        switch self {
+        case .song: "The song was changed outside the app."
+        case .plan: "The service was changed outside the app."
+        case .presentation: "The presentation was changed outside the app."
+        }
+    }
+}
+
+extension PresentationImageScaling {
+    /// The scalings the app offers, with the English key of each label, in the order of the Scaling control.
+    static let titled: [(title: String, scaling: PresentationImageScaling)] = [("Fit", .fit), ("Fill", .fill), ("Stretch", .stretch)]
+}
+
+/// Both versions of an item in conflict (ADR 0013, section 2), read on `fileQueue`: the one in its file and the operator's, in the conflict copy.
 public struct ConflictVersions: Equatable, Sendable {
     public enum Version: Equatable, Sendable {
         case song(Song), plan(Plan), presentation(Presentation)
@@ -18,21 +39,33 @@ public struct ConflictVersions: Equatable, Sendable {
         }
     }
 
-    public let conflict: SaveConflict
-    public let disk: Version?, mine: Version
-
-    init(_ conflict: SaveConflict) throws {
-        mine = try Self.version(conflict.kind, Data(contentsOf: conflict.copy))
-        let disk = try? Self.version(conflict.kind, Data(contentsOf: conflict.file))
-        (self.conflict, self.disk) = (conflict, disk?.header.id == conflict.id ? disk : nil)
+    /// What reading one side found: its version, no file holding the item (gone, as `Library.resolve` sees it), or a file that could not be
+    /// read or decoded.
+    public enum Side: Equatable, Sendable {
+        case version(Version), gone, failed
+        var version: Version? { if case .version(let version) = self { version } else { nil } }
     }
 
-    /// An item of `kind` (`song`, `plan` or `presentation`) decoded from a library file's bytes.
-    static func version(_ kind: String, _ data: Data) throws -> Version {
+    public let conflict: SaveConflict
+    public let disk, mine: Side
+    /// Whether a side could not be read; `loadConflicts` reads both again.
+    var failed: Bool { disk == .failed || mine.version == nil }
+
+    init(_ conflict: SaveConflict) { (self.conflict, disk, mine) = (conflict, Self.read(conflict.file, conflict), Self.read(conflict.copy, conflict)) }
+
+    /// The item of `conflict` in `file`: gone when no file holds it, failed when the file cannot be read or decoded.
+    private static func read(_ file: URL, _ conflict: SaveConflict) -> Side {
+        guard FileManager.default.fileExists(atPath: file.path) else { return .gone }
+        guard let version = try? version(ConflictKind(conflict), Data(contentsOf: file)) else { return .failed }
+        return version.header.id == conflict.id ? .version(version) : .gone
+    }
+
+    /// An item of `kind` decoded from a library file's bytes.
+    static func version(_ kind: ConflictKind, _ data: Data) throws -> Version {
         switch kind {
-        case "song": try .song(Song.decode(from: data))
-        case "plan": try .plan(Plan.decode(from: data))
-        default: try .presentation(Presentation.decode(from: data))
+        case .song: try .song(Song.decode(from: data))
+        case .plan: try .plan(Plan.decode(from: data))
+        case .presentation: try .presentation(Presentation.decode(from: data))
         }
     }
 }
@@ -58,7 +91,8 @@ struct ConflictBlock: Equatable {
         case .presentation(let deck):
             let slides = deck.slides.enumerated().map { number, slide in
                 let image = slide.elements.first { $0.kind == .image }
-                return [String(number + 1), slide.label, image?.media.map { ($0.path as NSString).lastPathComponent }, image.map { Strings.text($0.effectiveScaling.rawValue.capitalized) }]
+                let scaling = image.flatMap { image in PresentationImageScaling.titled.first { $0.scaling == image.effectiveScaling } }.map { Strings.text($0.title) }
+                return [String(number + 1), slide.label, image?.media.map { ($0.path as NSString).lastPathComponent }, scaling]
                     .compactMap { $0 }.joined(separator: " · ")
             }
             return [title, ConflictBlock(key: "slides", name: Strings.text("Slides"), lines: slides)]
@@ -99,10 +133,9 @@ struct ConflictView: View {
     private var conflict: SaveConflict? { state.conflicts[id] }
 
     var body: some View {
-        let versions = state.conflictVersions.flatMap { $0.conflict == conflict ? $0 : nil }, title = versions?.mine.header.title ?? ""
+        let versions = state.conflictVersions.flatMap { $0.conflict == conflict ? $0 : nil }, title = versions?.mine.version?.header.title ?? ""
         VStack(alignment: .leading, spacing: 12) {
-            Text(Strings.text(conflict?.kind == "plan" ? "The service was changed outside the app."
-                              : conflict?.kind == "presentation" ? "The presentation was changed outside the app." : "The song was changed outside the app."))
+            Text(conflict.map { Strings.text(ConflictKind($0).title) } ?? "")
                 .font(.system(size: 15, weight: .semibold)).foregroundColor(Appearance.label.color)
             Label(Strings.text("Saving is paused for this item until you choose a version."), systemImage: "pause.circle")
             if state.waitsForOffAir(id) { Label(Strings.text("Resolve this conflict after the service is off air."), systemImage: "exclamationmark.circle") }
@@ -123,38 +156,46 @@ struct ConflictView: View {
         }
     }
 
-    /// One row per block: a block the same on both sides collapses into one row that opens both; with the file gone, the left side says so and
-    /// the operator's version shows whole.
+    /// One row per block: a block the same on both sides collapses into one row that opens both. With the file gone, or a side that could not be
+    /// read, that side says so and the other shows whole.
     private func compare(_ versions: ConflictVersions) -> some View {
-        let mine = ConflictBlock.blocks(of: versions.mine, program: state.program), disk = versions.disk.map { ConflictBlock.blocks(of: $0, program: state.program) }
-        let keys = (disk ?? []).map(\.key) + mine.map(\.key).filter { key in !(disk ?? []).contains { $0.key == key } }
-        return ScrollView {
+        ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 16) {
                     ForEach([("On disk", "externaldrive"), ("Your version", "pencil")], id: \.0) {
                         Label(Strings.text($0.0), systemImage: $0.1).fontWeight(.semibold).foregroundColor(Appearance.label.color).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                if let disk {
-                    ForEach(keys, id: \.self) { key in row(disk.first { $0.key == key }, mine.first { $0.key == key }) }
-                } else {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label(Strings.text("No file on disk"), systemImage: "xmark.circle").fontWeight(.semibold).foregroundColor(Appearance.label.color)
-                            Text(String(format: Strings.text("The file of “%@” is no longer in the library folder."), versions.mine.header.title)).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 10) { ForEach(mine, id: \.key) { side($0, other: $0) } }
+                if let disk = versions.disk.version, let mine = versions.mine.version {
+                    let (left, right) = (ConflictBlock.blocks(of: disk, program: state.program), ConflictBlock.blocks(of: mine, program: state.program))
+                    ForEach(left.map(\.key) + right.map(\.key).filter { key in !left.contains { $0.key == key } }, id: \.self) { key in
+                        row(left.first { $0.key == key }, right.first { $0.key == key })
                     }
+                } else {
+                    HStack(alignment: .top, spacing: 16) { column(versions.disk, title: versions.mine.version?.header.title ?? ""); column(versions.mine, title: "") }
                 }
             }
         }
     }
 
+    /// One side shown alone: its whole version, the file gone, or a version that could not be read.
+    @ViewBuilder private func column(_ read: ConflictVersions.Side, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch read {
+            case .version(let version): ForEach(ConflictBlock.blocks(of: version, program: state.program), id: \.key) { side($0, other: nil, compared: false) }
+            case .gone:
+                Label(Strings.text("No file on disk"), systemImage: "xmark.circle").fontWeight(.semibold).foregroundColor(Appearance.label.color)
+                Text(String(format: Strings.text("The file of “%@” is no longer in the library folder."), title)).fixedSize(horizontal: false, vertical: true)
+            case .failed: Label(Strings.text("This version could not be read."), systemImage: "exclamationmark.triangle").foregroundColor(Appearance.label.color)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder private func row(_ left: ConflictBlock?, _ right: ConflictBlock?) -> some View {
         if let left, left == right {
             DisclosureGroup {
-                HStack(alignment: .top, spacing: 16) { lines(left, other: left); lines(left, other: left) }
+                HStack(alignment: .top, spacing: 16) { lines(left) { _ in false }; lines(left) { _ in false } }
             } label: {
                 HStack(spacing: 8) { Text(left.name).fontWeight(.semibold).foregroundColor(Appearance.label.color); Text(Strings.text("Same in both")) }
             }
@@ -163,24 +204,27 @@ struct ConflictView: View {
         }
     }
 
-    /// A block under its name, and "Changed" when it differs from `other`, or "Not in this version" when this side has none.
-    private func side(_ block: ConflictBlock?, other: ConflictBlock?) -> some View {
+    /// A block under its name. `compared` with `other`, the block of the other side: "Changed" with each differing line marked, or "Not in this
+    /// version" when this side has none.
+    private func side(_ block: ConflictBlock?, other: ConflictBlock?, compared: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text((block ?? other)?.name ?? "").fontWeight(.semibold).foregroundColor(Appearance.label.color)
-                if block != other { Text(Strings.text(block == nil ? "Not in this version" : "Changed")) }
+                if compared { Text(Strings.text(block == nil ? "Not in this version" : "Changed")) }
             }
-            if let block { lines(block, other: other) }
+            if let block {
+                lines(block) { index in compared && (other.map { !$0.lines.indices.contains(index) || $0.lines[index] != block.lines[index] } ?? true) }
+            }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6).fill(appearance.contentRaised.color))
     }
 
-    /// The lines of a block, each one `other` does not have at its place in bold and underlined, never marked by color alone.
-    private func lines(_ block: ConflictBlock, other: ConflictBlock?) -> some View {
+    /// The lines of a block, each one `isChanged` says differs in bold and underlined, never marked by color alone.
+    private func lines(_ block: ConflictBlock, isChanged: @escaping (Int) -> Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(block.lines.indices, id: \.self) { index in
-                let changed = other.map { !$0.lines.indices.contains(index) || $0.lines[index] != block.lines[index] } ?? true
+                let changed = isChanged(index)
                 Text(block.lines[index]).fontWeight(changed ? .semibold : .regular).underline(changed, color: Appearance.accent.color).foregroundColor(Appearance.label.color)
             }
         }
@@ -188,18 +232,23 @@ struct ConflictView: View {
     }
 
     /// The choices, each under the version it keeps; Keep Both, or with the file gone Restore My Version, is the default button (Return). Those
-    /// that would reopen or replace the service on air wait until it is off air (`waitsForOffAir`).
+    /// that would reopen or replace the service on air wait until it is off air (`waitsForOffAir`), and those that need a side that could not
+    /// be read are disabled.
     private func choices(_ versions: ConflictVersions?, title: String) -> some View {
-        let waits = state.waitsForOffAir(id)
+        let waits = state.waitsForOffAir(id), noMine = versions?.mine.version == nil
         return HStack(alignment: .top, spacing: 16) {
-            if versions != nil, versions?.disk == nil {
+            if versions?.disk == .gone {
                 choice("Discard My Version", "trash", Strings.text("Goes to the Trash."), disabled: waits) { state.perform(.resolveConflict(id, .keepDisk)) }
-                choice("Restore My Version", "arrow.counterclockwise", Strings.text("Writes it back to the library folder."), primary: true) { state.perform(.resolveConflict(id, .keepMine)) }
+                choice("Restore My Version", "arrow.counterclockwise", Strings.text("Writes it back to the library folder."), primary: true, disabled: noMine) {
+                    state.perform(.resolveConflict(id, .keepMine))
+                }
             } else {
-                choice("Keep Version on Disk", "externaldrive", Strings.text("Your edits go to the Trash."), disabled: waits) { state.perform(.resolveConflict(id, .keepDisk)) }
+                choice("Keep Version on Disk", "externaldrive", Strings.text("Your edits go to the Trash."), disabled: waits || versions?.disk == .failed) {
+                    state.perform(.resolveConflict(id, .keepDisk))
+                }
                 choice("Keep Both", "rectangle.split.2x1", String(format: Strings.text("Your version becomes a separate item, “%@”."), String(format: Strings.text("%@ (copy)"), title)),
-                       primary: true, disabled: waits) { state.perform(.resolveConflict(id, .keepBoth)) }
-                choice("Keep My Version…", "pencil", Strings.text("Replaces the one on disk, after you confirm.")) { confirmsReplace = true }
+                       primary: true, disabled: waits || noMine) { state.perform(.resolveConflict(id, .keepBoth)) }
+                choice("Keep My Version…", "pencil", Strings.text("Replaces the one on disk, after you confirm."), disabled: noMine) { confirmsReplace = true }
             }
         }
     }
