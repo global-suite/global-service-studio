@@ -22,6 +22,8 @@ public struct FileRead: Sendable {
 /// elsewhere (ADR 0013, section 2). It has no lock: the app uses it only on the serial queue that does its file work.
 public final class SaveCheck: @unchecked Sendable {
     private var hashes: [URL: Data] = [:], files: [UUID: URL] = [:]
+    /// The conflict copy of each file whose save found a conflict, rewritten by its later saves until the file is read again.
+    private var copies: [URL: URL] = [:]
     /// How many saves ran, and the count after the last save of each file, so a read older than a save of its file never replaces its record.
     private var saves = 0, saved: [URL: Int] = [:]
     /// What a file whose save found a conflict is recorded as: no SHA-256 is empty, so every later save goes to a copy until it is read again.
@@ -36,20 +38,21 @@ public final class SaveCheck: @unchecked Sendable {
     /// nothing when the file was saved after the read, whose record is newer.
     public func record(_ read: FileRead, of file: URL, id: UUID) {
         guard saved[Self.key(file), default: 0] <= read.saves else { return }
-        (hashes[Self.key(file)], files[id]) = (Self.hash(read.data), Self.key(file))
+        (hashes[Self.key(file)], files[id], copies[Self.key(file)]) = (Self.hash(read.data), Self.key(file), nil)
     }
 
     /// Writes item `id` atomically to its file, the one it was last read from or written to in `target`'s folder (over `target`, which can be a
     /// conflict copy holding its `id`), else `target`, and returns it. The file must hold the bytes last read or written there, or, never read, be
-    /// missing; otherwise it is left untouched, `data` goes atomically to a new conflict copy beside it, and `SaveConflict` is thrown.
+    /// missing; otherwise it is left untouched, `data` goes atomically to its conflict copy, a new one beside it unless a save since its last
+    /// read made one, and `SaveConflict` is thrown.
     func write(_ data: Data, to target: URL, id: UUID) throws -> URL {
         let key = Self.key(target), folder = key.deletingLastPathComponent()
         let file = files[id].flatMap { $0.deletingLastPathComponent() == folder ? $0 : nil } ?? key
         let onDisk = FileManager.default.fileExists(atPath: file.path) ? Self.hash(try Data(contentsOf: file)) : nil
         (saves, saved[file]) = (saves + 1, saves + 1)
         guard onDisk == hashes[file] else {
-            hashes[file] = Self.conflicted
-            let copy = Self.conflictCopy(of: file)
+            let copy = copies[file].flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? Self.conflictCopy(of: file)
+            (hashes[file], copies[file]) = (Self.conflicted, copy)
             try data.write(to: copy, options: .atomic)
             throw SaveConflict(file: file, copy: copy, id: id)
         }
@@ -57,9 +60,6 @@ public final class SaveCheck: @unchecked Sendable {
         (hashes[file], files[id]) = (Self.hash(data), file)
         return file == key ? target : file
     }
-
-    /// Makes `file`, just moved to the Trash by a conflict resolution, item `id`'s file with no record, so the next write puts the app's version there.
-    func cleared(_ file: URL, id: UUID) { (hashes[Self.key(file)], files[id]) = (nil, Self.key(file)) }
 
     private static func hash(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
     /// A file by its folder with symbolic links resolved, as a folder listing names it, and its name, which may be gone.

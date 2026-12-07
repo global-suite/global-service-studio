@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GSSCore
 
@@ -8,45 +9,73 @@ public enum ConflictChoice: String, Sendable {
 }
 
 extension Library {
-    /// The conflict copies the app wrote (`SaveConflict`) still among the songs, plans and presentations: for each item `id`, its newest copy by
-    /// name, with the file it was written beside, named as the copy without ` (conflict …)`, which may be gone. A copy that cannot be read is left out.
-    public func conflicts() throws -> [SaveConflict] {
-        let kinds: [(String, URL, (Data) throws -> UUID)] = [("song", songsFolder, { try Song.decode(from: $0).id }),
-                                                             ("plan", plansFolder, { try Plan.decode(from: $0).id }),
-                                                             ("presentation", presentationsFolder, { try Presentation.decode(from: $0).id })]
-        var found: [UUID: SaveConflict] = [:]
-        for (kind, folder, read) in kinds {
-            for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(by: >) where !name.hasPrefix(".") {
+    /// The conflict copies the app wrote (`SaveConflict`) still among the songs, plans and presentations, newest first by modification date, each
+    /// with the file it was written beside, named as the copy without ` (conflict …)`, which may be gone. A folder or copy that cannot be read is left out.
+    func conflictCopies() -> [SaveConflict] {
+        var found: [(conflict: SaveConflict, modified: Date)] = []
+        for (kind, folder) in [("song", songsFolder), ("plan", plansFolder), ("presentation", presentationsFolder)] {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !name.hasPrefix(".") {
                 let copy = SaveCheck.key(folder.appendingPathComponent(name))
                 guard let range = name.range(of: #" \(conflict \d{4}-\d{2}-\d{2} \d{6}( \d+)?\)\.\#(kind)\.json$"#, options: .regularExpression),
-                      let id = try? read(Data(contentsOf: copy)), found[id] == nil else { continue }
-                found[id] = SaveConflict(file: copy.deletingLastPathComponent().appendingPathComponent(name[..<range.lowerBound] + ".\(kind).json"), copy: copy, id: id)
+                      let id = try? Self.id(in: Data(contentsOf: copy), kind: kind) else { continue }
+                let file = copy.deletingLastPathComponent().appendingPathComponent(name[..<range.lowerBound] + ".\(kind).json")
+                found.append((SaveConflict(file: file, copy: copy, id: id), (try? copy.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast))
             }
         }
-        return found.values.sorted { $0.copy.path < $1.copy.path }
+        return found.sorted { $0.modified > $1.modified }.map(\.conflict)
     }
 
-    /// Resolves `conflict` and returns whether its file was on disk; what is discarded or replaced goes to the Trash through `trash`, never deleted.
-    /// `keepDisk` trashes the copy. `keepMine` trashes the file, if any, writes the copy's bytes in its place through `checking`, so the next
-    /// checked save writes over them, then trashes the copy. `keepBoth` saves the copy's item as a new item, with a new `id` and the title `title`
-    /// gives, then trashes the copy; the file stays as it is.
-    public func resolve(_ conflict: SaveConflict, _ choice: ConflictChoice, title: (String) -> String, checking: SaveCheck,
-                        trash: (URL) throws -> Void) throws -> Bool {
-        let onDisk = FileManager.default.fileExists(atPath: conflict.file.path), data = try Data(contentsOf: conflict.copy)
+    /// The conflict of each item, by its newest copy (`conflictCopies()`).
+    public func conflicts() -> [SaveConflict] {
+        var seen = Set<UUID>()
+        return conflictCopies().filter { seen.insert($0.id).inserted }
+    }
+
+    /// Resolves `conflict` and returns whether its file still holds the item. Every copy of the item goes to the Trash through `trash`, never
+    /// deleted, or, when that fails, to a folder of this library in `discarded`; the version kept is `conflict.copy`. `keepDisk` keeps only the
+    /// file. `keepMine` writes the copy's bytes beside the file, moves the file to the Trash, then moves them in its place, recorded in `checking`;
+    /// a file holding another item stays, and they go beside it. `keepBoth` saves the copy's item as a new item, with an `id` derived from the copy,
+    /// so a retry finds it instead of adding another, and the title `title` gives; the file stays.
+    public func resolve(_ conflict: SaveConflict, _ choice: ConflictChoice, title: (String) -> String, checking: SaveCheck, trash: (URL) throws -> Void,
+                        discarded: URL?) throws -> Bool {
+        let files = FileManager.default, data = try Data(contentsOf: conflict.copy), file = conflict.file
+        let onDisk = (try? Self.id(in: Data(contentsOf: file), kind: conflict.kind)) == conflict.id
+        func discard(_ url: URL) throws {
+            do { try trash(url) } catch {
+                guard let folder = discarded?.appendingPathComponent(id.uuidString.lowercased()) else { throw error }
+                try files.createDirectory(at: folder, withIntermediateDirectories: true)
+                try files.moveItem(at: url, to: folder.appendingPathComponent("\(UUID().uuidString.prefix(8)) \(url.lastPathComponent)"))
+            }
+        }
         switch choice {
         case .keepDisk: break
         case .keepMine:
-            if onDisk { try trash(conflict.file) }
-            checking.cleared(conflict.file, id: conflict.id)
-            _ = try write(data, to: conflict.file, id: conflict.id, checking: checking)
+            let target = onDisk || !files.fileExists(atPath: file.path) ? file
+                : file.deletingPathExtension().deletingPathExtension().appendingPathExtension("\(conflict.id.uuidString.prefix(8).lowercased()).\(conflict.kind).json")
+            let temp = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).resolving")
+            try data.write(to: temp, options: .atomic)
+            do { if onDisk { try discard(file) } } catch { try? files.removeItem(at: temp); throw error }
+            try files.moveItem(at: temp, to: target)
+            checking.record(try checking.read(from: target), of: target, id: conflict.id)
         case .keepBoth:
+            let newID = Array(SHA256.hash(data: Data((conflict.copy.lastPathComponent + conflict.id.uuidString).utf8))).withUnsafeBufferPointer { NSUUID(uuidBytes: $0.baseAddress) as UUID }
             switch conflict.kind {
-            case "song": var song = try Song.decode(from: data); (song.id, song.title) = (UUID(), title(song.title)); try save(song, checking: checking)
-            case "plan": var plan = try Plan.decode(from: data); (plan.id, plan.title) = (UUID(), title(plan.title)); try save(plan, checking: checking)
-            default: var deck = try Presentation.decode(from: data); (deck.id, deck.title) = (UUID(), title(deck.title)); try save(deck, checking: checking)
+            case "song": var song = try Song.decode(from: data); (song.id, song.title) = (newID, title(song.title)); try save(song)
+            case "plan": var plan = try Plan.decode(from: data); (plan.id, plan.title) = (newID, title(plan.title)); try save(plan)
+            default: var deck = try Presentation.decode(from: data); (deck.id, deck.title) = (newID, title(deck.title)); try save(deck)
             }
         }
-        try trash(conflict.copy)
+        // The copy kept goes last, so a retry after a failure here still has it.
+        for copy in conflictCopies() where copy.id == conflict.id && copy.copy != conflict.copy { try discard(copy.copy) }
+        try discard(conflict.copy)
         return onDisk
+    }
+
+    private static func id(in data: Data, kind: String) throws -> UUID {
+        switch kind {
+        case "song": try Song.decode(from: data).id
+        case "plan": try Plan.decode(from: data).id
+        default: try Presentation.decode(from: data).id
+        }
     }
 }

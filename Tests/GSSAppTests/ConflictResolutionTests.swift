@@ -1,30 +1,39 @@
 import GSSCore
 import GSSLibrary
+import os
 import XCTest
 @testable import GSSApp
 
 /// ADR 0013, section 2 (issue #184): the items in conflict are listed from the conflict copies on disk, and each resolution leaves exactly the
 /// expected files, the discarded version in the Trash, here a test folder. Every text here is invented.
 @MainActor final class ConflictResolutionTests: XCTestCase {
-    private var trash: URL!
+    private var trash, discarded: URL!
+    private let hymn = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
 
-    /// A state with a new library and its own journal whose service is in conflict: its file changed to "Disk" outside the app, or removed, then
-    /// the service saved as "My Edit".
-    private func serviceInConflict(removed: Bool = false) throws -> (AppState, URL, Diagnostics) {
+    /// A state with a new library and its own journal whose service, with one song, is in conflict: its file changed to "Disk" outside the app,
+    /// or removed, then the service saved as "My Edit". The Trash fails `trashFailures` times, then `afterTrash` runs after each file it takes;
+    /// a Trash that always fails has the folder `discarded` to fall back on.
+    private func serviceInConflict(removed: Bool = false, trashFailures: Int = 0, afterTrash: @escaping @Sendable (URL) -> Void = { _ in }) throws -> (AppState, URL, Diagnostics) {
         _ = TestHome.folder
         let journal = FileManager.default.temporaryDirectory.appendingPathComponent("ConflictResolutionTests-\(UUID().uuidString)")
-        let folder = journal.appendingPathExtension("library"), trash = journal.appendingPathExtension("trash")
-        addTeardownBlock { for url in [journal, folder, trash] { try? FileManager.default.removeItem(at: url) } }
+        let folder = journal.appendingPathExtension("library"), trash = journal.appendingPathExtension("trash"), discarded = journal.appendingPathExtension("discarded")
+        addTeardownBlock { for url in [journal, folder, trash, discarded] { try? FileManager.default.removeItem(at: url) } }
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
-        self.trash = trash
-        let diagnostics = Diagnostics(folder: journal)
-        let state = AppState(settings: nil, diagnostics: diagnostics, trash: { try FileManager.default.moveItem(at: $0, to: trash.appendingPathComponent($0.lastPathComponent)) })
+        (self.trash, self.discarded) = (trash, discarded)
+        let diagnostics = Diagnostics(folder: journal), failures = OSAllocatedUnfairLock(initialState: trashFailures)
+        let state = AppState(settings: nil, diagnostics: diagnostics, trash: { url in
+            if failures.withLock({ $0 -= 1; return $0 >= 0 }) { throw CocoaError(.featureUnsupported) }
+            try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            afterTrash(url)
+        }, discarded: trashFailures == .max ? discarded : nil)
         state.perform(.chooseLibraryFolder(folder))
         settle(state)
-        let url = try Library.open(folder).save(Plan(title: "Invented", date: "2026-11-15", items: []))
+        let library = try Library.open(folder), items = [PlanItem(id: "p1", kind: .song, song: hymn.id)]
+        try library.save(hymn)
+        let url = try library.save(Plan(title: "Invented", date: "2026-11-15", items: items))
         state.perform(.openService(url))
         settle(state)
-        if removed { try FileManager.default.removeItem(at: url) } else { try Plan(id: state.program.plan.id, title: "Disk", date: "2026-11-15", items: []).encoded().write(to: url) }
+        if removed { try FileManager.default.removeItem(at: url) } else { try Plan(id: state.program.plan.id, title: "Disk", date: "2026-11-15", items: items).encoded().write(to: url) }
         state.perform(.setServiceInfo(title: "My Edit", date: "2026-11-15"))
         state.perform(.saveService)
         settle(state, turns: 3)
@@ -33,7 +42,7 @@ import XCTest
 
     /// The plan titles in a folder, by file name.
     private func titles(in folder: URL) throws -> [String: String] {
-        Dictionary(uniqueKeysWithValues: try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        Dictionary(uniqueKeysWithValues: try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
             .map { ($0.lastPathComponent, try Plan.decode(from: Data(contentsOf: $0)).title) })
     }
 
@@ -66,10 +75,11 @@ import XCTest
         let conflict = try XCTUnwrap(state.conflicts[state.program.plan.id])
         XCTAssertEqual(conflict.file.lastPathComponent, url.lastPathComponent)
         XCTAssertEqual(try Plan.decode(from: Data(contentsOf: conflict.copy)).title, "My Edit")
-        let library = try Library.open(state.libraryFolder), check = SaveCheck()
-        let song = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
+        let library = try Library.open(state.libraryFolder), check = SaveCheck(), song = Song(title: "Second Hymn", language: "en", sections: hymn.sections)
         try Song(id: song.id, title: "Disk", language: "en", sections: song.sections).encoded().write(to: try library.save(song, checking: check))
         XCTAssertThrowsError(try library.save(song, checking: check))
+        try FileManager.default.removeItem(at: library.presentationsFolder)
+        XCTAssertEqual(library.conflicts().count, 2, "a missing folder is skipped")
         let relaunched = AppState(settings: nil)
         relaunched.perform(.chooseLibraryFolder(state.libraryFolder))
         settle(relaunched, turns: 3)
@@ -110,7 +120,7 @@ import XCTest
 
     func testKeepVersionOnDiskReopensThePreparedSong() throws {
         let (state, _, _) = try serviceInConflict()
-        let song = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
+        let song = hymn
         let url = try Library.open(state.libraryFolder).save(song)
         state.perform(.openLibrarySong(url))
         settle(state)
@@ -140,5 +150,80 @@ import XCTest
         XCTAssertEqual(Array(try titles(in: trash).values), ["My Edit"])
         XCTAssertEqual(state.conflicts, [:])
         XCTAssertTrue(try journal(diagnostics).contains(#""activity":"discardMine","kind":"service","name":"conflictResolved""#))
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(Array(try titles(in: url.deletingLastPathComponent()).values), [Strings.text("Service")], "a new service, saved without a copy")
+    }
+
+    func testKeepBothWithTheFileGoneIsJournaledAsKeepBoth() throws {
+        let (state, _, diagnostics) = try serviceInConflict(removed: true)
+        resolve(state, .keepBoth)
+        XCTAssertTrue(try journal(diagnostics).contains(#""activity":"keepBoth","kind":"service","name":"conflictResolved""#))
+    }
+
+    func testASaveInConflictRewritesItsCopyAndEveryCopyGoesToTheTrash() throws {
+        let (state, url, _) = try serviceInConflict()
+        state.perform(.setServiceInfo(title: "Second Edit", date: "2026-11-15"))
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(Set(try titles(in: url.deletingLastPathComponent()).values), ["Disk", "Second Edit"], "the app's copy is rewritten")
+        let older = url.deletingLastPathComponent().appendingPathComponent(url.deletingPathExtension().deletingPathExtension().lastPathComponent + " (conflict 2099-01-01 000000).plan.json")
+        try Plan(id: state.program.plan.id, title: "Older", date: "2026-11-15", items: []).encoded().write(to: older)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: older.path)
+        state.perform(.openLibraryIndex)
+        settle(state)
+        resolve(state, .keepMine)
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent()), [url.lastPathComponent: "Second Edit"], "the newest copy by date is kept")
+        XCTAssertEqual(Set(try titles(in: trash).values), ["Disk", "Second Edit", "Older"])
+    }
+
+    func testKeepBothRetriedAfterAFailureMakesOneNewService() throws {
+        let (state, url, _) = try serviceInConflict(trashFailures: 1)
+        resolve(state, .keepBoth)
+        XCTAssertNotNil(state.conflicts[state.program.plan.id], "the copy could not go to the Trash")
+        resolve(state, .keepBoth)
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent()).values.sorted(), ["Disk", String(format: Strings.text("%@ (copy)"), "My Edit")])
+        XCTAssertEqual(Array(try titles(in: trash).values), ["My Edit"])
+    }
+
+    func testKeepMyVersionNeverLeavesTheItemsPathWithoutAFile() throws {
+        let (state, url, _) = try serviceInConflict { trashed in
+            guard !trashed.lastPathComponent.contains("(conflict") else { return }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: trashed.deletingLastPathComponent().path)
+        }
+        resolve(state, .keepMine)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.deletingLastPathComponent().path)
+        let names = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        XCTAssertTrue(names.contains(url.lastPathComponent) || names.contains(".\(url.lastPathComponent).resolving"), "\(names)")
+    }
+
+    func testKeepMyVersionNeverTrashesAnotherItemAtItsPath() throws {
+        let (state, url, diagnostics) = try serviceInConflict(removed: true)
+        try Plan(title: "Other", date: "2026-11-15", items: []).encoded().write(to: url)
+        resolve(state, .keepMine)
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent())[url.lastPathComponent], "Other")
+        XCTAssertEqual(Set(try titles(in: url.deletingLastPathComponent()).values), ["Other", "My Edit"])
+        XCTAssertEqual(Array(try titles(in: trash).values), ["My Edit"])
+        XCTAssertTrue(try journal(diagnostics).contains(#""activity":"restoreMine""#))
+    }
+
+    func testOnlyKeepMyVersionResolvesTheServiceWhileItIsOnAir() throws {
+        let (state, url, _) = try serviceInConflict()
+        state.perform(.nextSlide)
+        XCTAssertTrue(state.waitsForOffAir(state.program.plan.id))
+        for choice in [ConflictChoice.keepDisk, .keepBoth] { resolve(state, choice) }
+        XCTAssertEqual(state.alert?.title, Strings.text("Resolve this conflict after the service is off air."))
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent()).count, 2, "nothing changed")
+        resolve(state, .keepMine)
+        XCTAssertTrue(state.isOnAir)
+        XCTAssertEqual(state.conflicts, [:])
+    }
+
+    func testWithoutATrashTheDiscardedFileGoesOutsideTheLibrary() throws {
+        let (state, _, _) = try serviceInConflict(trashFailures: .max)
+        resolve(state, .keepDisk)
+        XCTAssertEqual(state.conflicts, [:])
+        let kept = discarded.appendingPathComponent(try Library.open(state.libraryFolder).id.uuidString.lowercased())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(at: kept, includingPropertiesForKeys: nil).map { try Plan.decode(from: Data(contentsOf: $0)).title }, ["My Edit"])
     }
 }

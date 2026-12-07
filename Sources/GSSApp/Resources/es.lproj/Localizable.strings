@@ -306,3 +306,4 @@
 /* Alert message under a "changed outside the app" title; %@ is the file name of the copy that holds the operator's version. */ "The file was not overwritten. Your version was saved in the same folder as “%@”." = "No se sobrescribió el archivo. Tu versión se guardó en la misma carpeta como “%@”.";
 /* Alert title when resolving a save conflict (keep the version on disk, yours or both) fails. */ "The conflict could not be resolved." = "No se pudo resolver el conflicto.";
 /* Title of the separate item Keep Both makes from the app's version of an item in conflict; %@ is the item's title. */ "%@ (copy)" = "%@ (copia)";
+/* Alert title when the operator resolves a conflict of the service on air in a way that would reopen or replace it; only Keep My Version is allowed. */ "Resolve this conflict after the service is off air." = "Resuelve este conflicto cuando el servicio ya no esté en vivo.";
