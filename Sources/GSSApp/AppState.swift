@@ -435,14 +435,15 @@ public typealias ScreenID = UInt32
         case .openMostRecentSong:
             songLoads += 1
             let load = songLoads, chosen = chosenFolder
-            readInOrder({ () throws -> (Song, URL, Data)? in
+            readInOrder({ [saveCheck] () throws -> (Song, URL, FileRead?)? in
                 let folder = chosen.withLock { $0 }
                 guard Library.exists(at: folder), let recent = try Library.open(folder).songs().mostRecent else { return nil }
-                let data = try Data(contentsOf: recent.url)
-                return (try Song.decode(from: data), recent.url, data)
+                // Read again for its bytes; a file gone or changed since the listing opens as listed, without a record.
+                let read = (try? saveCheck.read(from: recent.url)).flatMap { read in (try? Song.decode(from: read.data)).map { ($0, read) } }
+                return (read?.0 ?? recent.song, recent.url, read?.1)
             }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
-                self.library("The library folder could not be opened.") { try read.get().map { self.open($0.0, from: $0.1, data: $0.2) } }
+                self.library("The library folder could not be opened.") { try read.get().map { self.open($0.0, from: $0.1, read: $0.2) } }
             }
         case .openLibraryIndex: openLibraryIndex()
         case .setLibrarySearch(let text):
@@ -451,9 +452,9 @@ public typealias ScreenID = UInt32
         case .openLibrarySong(let url):
             songLoads += 1
             let load = songLoads
-            readInOrder({ () throws -> (Song, Data) in let data = try Data(contentsOf: url); return (try Song.decode(from: data), data) }) { [weak self] read in
+            readInOrder({ [saveCheck] () throws -> (Song, FileRead) in let read = try saveCheck.read(from: url); return (try Song.decode(from: read.data), read) }) { [weak self] read in
                 guard let self, load == self.songLoads else { return }
-                do { let (song, data) = try read.get(); self.open(song, from: url, data: data) } catch { self.fail(english: "The song could not be opened.", Strings.text("This file could not be read."), error) }
+                do { let (song, bytes) = try read.get(); self.open(song, from: url, read: bytes) } catch { self.fail(english: "The song could not be opened.", Strings.text("This file could not be read."), error) }
             }
         case .openSongFile(let url):
             songLoads += 1
@@ -500,13 +501,14 @@ public typealias ScreenID = UInt32
                 (plan.id, plan.date, plan.externalIds) = (UUID(), today, nil)
                 return (plan, nil, nil)
             }
-        case .openService(let url): loadService { _ in try Self.readPlan(url) }
+        case .openService(let url): loadService { [saveCheck] _ in try Self.readPlan(url, saveCheck) }
         case .openLaunchService:
             let fresh = Plan(title: Strings.text("Service"), date: ServiceDate.today, items: [])
-            loadService { folder in
+            loadService { [saveCheck] folder in
                 let plans = Library.exists(at: folder) ? (try? Library.open(folder).plans().plans) ?? [] : []
                 let latest = plans.filter { !$0.plan.isTemplate }.max { $0.modified < $1.modified }
-                return try latest.map { try Self.readPlan($0.url) } ?? (fresh, nil, nil)
+                // As for the most recent song: a file gone or changed since the listing opens as listed, without a record.
+                return latest.map { (try? Self.readPlan($0.url, saveCheck)) ?? ($0.plan, $0.url, nil) } ?? (fresh, nil, nil)
             }
         case .saveService: saveService()
         case .setServiceInfo(let title, let date, let start):
@@ -663,13 +665,14 @@ public typealias ScreenID = UInt32
         openLibraryIndex()
     }
 
-    /// Records the bytes of item `id` the operator opened from a library file, on `fileQueue` after the writes asked for before it, so a save compares with them.
-    private func opened(_ file: URL, _ data: Data, id: UUID) { fileQueue.async { [saveCheck] in saveCheck.record(data, of: file, id: id) } }
+    /// Records the bytes of item `id` the operator opened from a library file once the read is applied, on `fileQueue` before any later save;
+    /// `SaveCheck` keeps the record of a save that ran between the read and here.
+    private func opened(_ file: URL, _ read: FileRead, id: UUID) { fileQueue.async { [saveCheck] in saveCheck.record(read, of: file, id: id) } }
 
     /// Reads a plan file with its bytes, for `loadService`.
-    private nonisolated static func readPlan(_ url: URL) throws -> (Plan, URL?, Data?) {
-        let data = try Data(contentsOf: url)
-        return (try Plan.decode(from: data), url, data)
+    private nonisolated static func readPlan(_ url: URL, _ check: SaveCheck) throws -> (Plan, URL?, FileRead?) {
+        let read = try check.read(from: url)
+        return (try Plan.decode(from: read.data), url, read)
     }
 
     /// Runs `then` once the changes asked for before it on `fileQueue`, such as an import or an add, are applied, so a save writes them too (S1c).
@@ -752,11 +755,11 @@ public typealias ScreenID = UInt32
     /// `unsaved` marks it as new work. A plan that cannot be read is reported in `alert`, and a result older than the newest service request is dropped.
     /// `read` gets the library folder chosen last, like writes, and the index is used only when it is that folder's (S1f).
     /// `onResumeLoaded` is told whether the service opened, and a plan that cannot be read is then not an alert.
-    private func loadService(unsaved: Bool = false, onResumeLoaded: (@MainActor @Sendable (Bool) -> Void)? = nil, _ read: @escaping @Sendable (URL) throws -> (Plan, URL?, Data?)) {
+    private func loadService(unsaved: Bool = false, onResumeLoaded: (@MainActor @Sendable (Bool) -> Void)? = nil, _ read: @escaping @Sendable (URL) throws -> (Plan, URL?, FileRead?)) {
         serviceLoads += 1
         let load = serviceLoads, chosen = chosenFolder, index = index
         isServiceLoading = true
-        readInOrder({ () throws -> (Plan, URL?, Data?, Result<[ResolvedPlanItem], any Error>) in
+        readInOrder({ () throws -> (Plan, URL?, FileRead?, Result<[ResolvedPlanItem], any Error>) in
             let folder = chosen.withLock { $0 }
             let (plan, file, data) = try read(folder)
             let index = index?.library.folder == folder ? index : nil
@@ -796,8 +799,8 @@ public typealias ScreenID = UInt32
                 if self.isResuming { self.resumeChoices.video = self.fullScreenChoices.latest }
             }
             if self.isResuming { self.resumeChoices.background = self.backgroundChoices.latest }
-        }) { _ in
-            let read = try Self.readPlan(file)
+        }) { [saveCheck] _ in
+            let read = try Self.readPlan(file, saveCheck)
             guard read.0.id == position.plan else { throw CocoaError(.fileReadCorruptFile) }
             return read
         }
@@ -1374,9 +1377,9 @@ public typealias ScreenID = UInt32
         rebuildProgram()
     }
 
-    private func open(_ song: Song, from file: URL, data: Data) {
+    private func open(_ song: Song, from file: URL, read: FileRead?) {
         load(song)
-        if self.song == song { openSongFile = file; opened(file, data, id: song.id) }
+        if self.song == song { openSongFile = file; if let read { opened(file, read, id: song.id) } }
     }
 
     private func load(_ song: Song) {

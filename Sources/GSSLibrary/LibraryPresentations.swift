@@ -49,8 +49,8 @@ extension Library {
     /// nil when no valid file holds it, with nothing written. It edits the file as read now, so with `checking` that read is recorded as opened.
     public func setScaling(_ scaling: PresentationImageScaling, ofPresentation id: UUID, checking: SaveCheck? = nil) throws -> Presentation? {
         guard let stored = try presentations().presentations.first(where: { $0.presentation.id == id }) else { return nil }
-        let data = try Data(contentsOf: stored.url), read = try Presentation.decode(from: data)
-        checking?.record(data, of: stored.url, id: id)
+        let bytes = try checking?.read(from: stored.url) ?? FileRead(data: Data(contentsOf: stored.url), saves: 0), read = try Presentation.decode(from: bytes.data)
+        checking?.record(bytes, of: stored.url, id: id)
         var edited = read
         for slide in edited.slides.indices {
             for element in edited.slides[slide].elements.indices where edited.slides[slide].elements[element].kind == .image {

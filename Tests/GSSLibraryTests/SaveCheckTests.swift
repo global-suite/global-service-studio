@@ -32,7 +32,7 @@ final class SaveCheckTests: XCTestCase {
         let base = url.deletingPathExtension().deletingPathExtension().lastPathComponent
         XCTAssertNotNil(copy.lastPathComponent.range(of: #"^\#(base) \(conflict \d{4}-\d{2}-\d{2} \d{6}\)\.song\.json$"#, options: .regularExpression), copy.lastPathComponent)
         XCTAssertEqual(try library.songs().songs.map(\.song.id), [song.id, song.id], "the library lists both files with the same id")
-        check.record(bytes, of: url, id: song.id)
+        check.record(try check.read(from: url), of: url, id: song.id)
         XCTAssertEqual(try library.save(song, existingFile: copy, checking: check), url, "the file reopened wins over another file holding the id")
         XCTAssertEqual(try Song.decode(from: Data(contentsOf: url)), song)
     }
@@ -42,7 +42,7 @@ final class SaveCheckTests: XCTestCase {
         let url = try library.save(plan), edited = Plan(id: plan.id, title: "Edited Invented", date: "2026-11-15", items: [])
         let never = try conflictCopy { try library.save(edited, checking: check) }
         XCTAssertEqual(try library.loadPlan(at: url), plan, "a file never read is not overwritten")
-        check.record(try Data(contentsOf: url), of: url, id: plan.id)
+        check.record(try check.read(from: url), of: url, id: plan.id)
         try FileManager.default.removeItem(at: url)
         let copies = [never, try conflictCopy { try library.save(edited, checking: check) }, try conflictCopy { try library.save(edited, checking: check) }]
         XCTAssertEqual(Set(copies).count, 3, "each copy gets its own name, even within one second")

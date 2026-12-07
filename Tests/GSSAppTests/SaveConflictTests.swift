@@ -83,9 +83,18 @@ import XCTest
         XCTAssertNil(state.alert, "no conflict")
     }
 
+    private let song = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
+
+    /// Edits the prepared song and saves it, then checks that no conflict was found.
+    private func saveSong(_ state: AppState, _ line: String) {
+        state.perform(.setLines(sectionID: "v1", lines: [line]))
+        state.perform(.saveSong)
+        settle(state, turns: 3)
+        XCTAssertNil(state.alert, "no conflict")
+    }
+
     func testASongChangedOutsideTheAppIsSavedAsACopy() throws {
         let (state, _, diagnostics) = try openedService()
-        let song = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
         let url = try Library.open(state.libraryFolder).save(song)
         state.perform(.openLibrarySong(url))
         settle(state)
@@ -113,5 +122,76 @@ import XCTest
         state.finishWrites { finished.append($0) }
         settle(state)
         XCTAssertEqual(finished, [true], "a conflict is not a failed write, so it does not keep the app open")
+    }
+
+    /// The song opened at launch records the bytes it was read from.
+    func testTheMostRecentSongIsSavedOverItsFile() throws {
+        let (state, _, _) = try openedService()
+        let url = try Library.open(state.libraryFolder).save(song)
+        state.perform(.openMostRecentSong)
+        settle(state)
+        saveSong(state, "Edited invented line")
+        XCTAssertEqual(try Song.decode(from: Data(contentsOf: url)), state.song)
+    }
+
+    /// File > Open Song of a file in the library imports it as a new song, saved as its own file.
+    func testASongOpenedWithOpenSongIsSavedWithoutAConflict() throws {
+        let (state, _, _) = try openedService()
+        let url = try Library.open(state.libraryFolder).save(song), bytes = try Data(contentsOf: url)
+        state.perform(.openSongFile(url))
+        settle(state)
+        for _ in 0..<2 { state.perform(.saveSong); settle(state, turns: 3) }
+        XCTAssertNil(state.alert, "no conflict")
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        XCTAssertEqual(try copies(of: url), [])
+    }
+
+    /// A background chosen for the song imports media, never the song file, so the next save writes over it.
+    func testASongBackgroundChoiceThenASaveOverwrites() throws {
+        let (state, _, _) = try openedService()
+        let url = try Library.open(state.libraryFolder).save(song)
+        let image = FileManager.default.temporaryDirectory.appendingPathComponent("SaveConflictTests-\(UUID().uuidString).png")
+        addTeardownBlock { try? FileManager.default.removeItem(at: image) }
+        try Data("invented image".utf8).write(to: image)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        state.perform(.setSongBackground(section: nil, file: image))
+        settle(state)
+        saveSong(state, "Edited invented line")
+        XCTAssertNotNil(state.song.backgrounds)
+        XCTAssertEqual(try Song.decode(from: Data(contentsOf: url)), state.song)
+    }
+
+    /// R4-002: a save that waits, run between the read of a service and its apply, is not undone by the older read's bytes.
+    func testASaveBetweenAReadAndItsApplyKeepsItsRecord() throws {
+        let (state, url, _) = try openedService()
+        state.perform(.setServiceInfo(title: "Edited Invented", date: "2026-11-15"))
+        state.perform(.openService(url))
+        state.fileQueue.sync {}
+        state.saveService(waiting: true)
+        settle(state)
+        XCTAssertEqual(state.program.plan.title, "Invented", "the service read before the save is opened")
+        save(state, title: "After The Read")
+        XCTAssertNil(state.alert, "the app's own write is not a change made elsewhere")
+        XCTAssertEqual(try Plan.decode(from: Data(contentsOf: url)), state.program.plan)
+    }
+
+    /// Scaling edits the presentation file as it is on disk now, so a change made elsewhere is kept, not a conflict.
+    func testPresentationScalingEditsTheFileAsItIsOnDisk() throws {
+        let (state, _, _) = try openedService()
+        let library = try Library.open(state.libraryFolder), media = MediaReference(path: "Media/a.png", sha256: String(repeating: "0", count: 64))
+        let image = PresentationElement(id: "e1", kind: .image, frame: ThemeFrame(x: 0, y: 0, width: 1, height: 1), media: media, scaling: .fit)
+        let deck = Presentation(title: "Invented Deck", slides: [PresentationSlide(id: "s1", elements: [image])])
+        let deckURL = try library.save(deck)
+        let plan = Plan(title: "Deck Service", date: "2026-11-15", items: [PlanItem(id: "p1", kind: .presentation, presentation: deck.id)])
+        state.perform(.openService(try library.save(plan)))
+        settle(state)
+        _ = try writeOutside(Presentation(id: deck.id, title: "Changed Elsewhere", slides: deck.slides).encoded(), deckURL)
+        state.perform(.setPresentationScaling(id: deck.id, .fill))
+        settle(state, turns: 3)
+        XCTAssertNil(state.alert)
+        let saved = try library.loadPresentation(at: deckURL)
+        XCTAssertEqual(saved.title, "Changed Elsewhere")
+        XCTAssertEqual(saved.slides[0].elements[0].scaling, .fill)
     }
 }

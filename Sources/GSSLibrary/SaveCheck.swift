@@ -7,17 +7,32 @@ public struct SaveConflict: Error, Equatable, Sendable {
     public let file, copy: URL
 }
 
+/// The bytes of a library file as read, with the number of saves run before the read (`SaveCheck.read(from:)`).
+public struct FileRead: Sendable {
+    public let data: Data
+    let saves: Int
+}
+
 /// The SHA-256 of each library file the app read or wrote, by file, and the file of each item, by `id`, so a save never overwrites a file changed
 /// elsewhere (ADR 0013, section 2). It has no lock: the app uses it only on the serial queue that does its file work.
 public final class SaveCheck: @unchecked Sendable {
     private var hashes: [URL: Data] = [:], files: [UUID: URL] = [:]
+    /// How many saves ran, and the count after the last save of each file, so a read older than a save of its file never replaces its record.
+    private var saves = 0, saved: [URL: Int] = [:]
     /// What a file whose save found a conflict is recorded as: no SHA-256 is empty, so every later save goes to a copy until it is read again.
     private static let conflicted = Data()
 
     public init() {}
 
-    /// Records the bytes of item `id` read from `file`, the version the app opened, so a save of it that was in conflict writes over it again.
-    public func record(_ data: Data, of file: URL, id: UUID) { (hashes[Self.key(file)], files[id]) = (Self.hash(data), Self.key(file)) }
+    /// The bytes of a library file, read now, for `record`.
+    public func read(from file: URL) throws -> FileRead { FileRead(data: try Data(contentsOf: file), saves: saves) }
+
+    /// Records the bytes of item `id` read from `file`, the version the app opened, so a save of it that was in conflict writes over it again;
+    /// nothing when the file was saved after the read, whose record is newer.
+    public func record(_ read: FileRead, of file: URL, id: UUID) {
+        guard saved[Self.key(file), default: 0] <= read.saves else { return }
+        (hashes[Self.key(file)], files[id]) = (Self.hash(read.data), Self.key(file))
+    }
 
     /// Writes item `id` atomically to its file, the one it was last read from or written to in `target`'s folder (over `target`, which can be a
     /// conflict copy holding its `id`), else `target`, and returns it. The file must hold the bytes last read or written there, or, never read, be
@@ -26,6 +41,7 @@ public final class SaveCheck: @unchecked Sendable {
         let key = Self.key(target), folder = key.deletingLastPathComponent()
         let file = files[id].flatMap { $0.deletingLastPathComponent() == folder ? $0 : nil } ?? key
         let onDisk = FileManager.default.fileExists(atPath: file.path) ? Self.hash(try Data(contentsOf: file)) : nil
+        (saves, saved[file]) = (saves + 1, saves + 1)
         guard onDisk == hashes[file] else {
             hashes[file] = Self.conflicted
             let copy = Self.conflictCopy(of: file)
