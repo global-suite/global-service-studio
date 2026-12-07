@@ -16,6 +16,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     let modeControl = NSSegmentedControl(labels: AppMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let splitViewController = NSSplitViewController()
     private var subscription, alertSubscription: AnyCancellable?
+    /// Whether alerts wait for OK instead of showing as a sheet: while quitting, so an alert such as a save conflict is read before the app ends.
+    var showsAlertsModally = false
     // Set once in init on the main thread; the nonisolated deinit is its last use, as before the Swift 6 migration.
     nonisolated(unsafe) private var keyMonitor: Any?
 

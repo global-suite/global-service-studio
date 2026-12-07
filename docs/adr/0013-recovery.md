@@ -37,6 +37,8 @@ Status: the record and the unclean-exit marker exist (`Sources/GSSApp/Recovery.s
 
 ### 2. Autosave with a conflict check
 
+Status: the conflict check is built (`Sources/GSSLibrary/SaveCheck.swift`, issue #184): a save of a song, service or presentation whose file changed, is gone or was never read writes a conflict copy beside it and tells the operator; the conflict view is pending design, and autosave is pending.
+
 - **The open service and every editor save automatically** a short moment after the last edit, and at once when the operator leaves the item, closes the window or quits. Save stays as a command that writes immediately.
 - **Writes stay atomic** and use the library's existing save for each kind of item.
 - **Before writing, the file on disk is compared with what was loaded.** The app keeps the content hash of each file it read or wrote. If the file on disk has a different hash, or is gone, the app never overwrites it: it writes its own version as a conflict copy beside it and shows both, as ADR 0007 rule 6 lists two files with the same `id`. Autosave of that item stops until the operator resolves it.

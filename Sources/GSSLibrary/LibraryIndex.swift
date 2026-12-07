@@ -99,7 +99,7 @@ public final class LibraryIndex: Sendable {
     /// Saves a song with `Library.save(_:existingFile:)` and updates its index entry at once. The file that holds the song's
     /// `id` is taken from the index when it still exists; otherwise files the index knows unchanged with another `id` are not read.
     @discardableResult
-    public func save(_ song: Song) throws -> URL {
+    public func save(_ song: Song, checking: SaveCheck? = nil) throws -> URL {
         let id = song.id.uuidString.lowercased()
         let known = try database.read { db in
             try String.fetchAll(db, sql: "SELECT file FROM song WHERE id = ? AND deletedAt IS NULL ORDER BY file", arguments: [id])
@@ -115,7 +115,7 @@ public final class LibraryIndex: Sendable {
             }
         }
         let folder = library.songsFolder.path + "/"
-        let url = try library.save(song, existingFile: existing) { name in
+        let url = try library.save(song, existingFile: existing, checking: checking) { name in
             guard let stamp = others[name], let now = Self.quickStamp(of: folder + name) else { return false }
             return now.size == stamp.size && abs(now.modified - stamp.modified) < 0.000_001
         }

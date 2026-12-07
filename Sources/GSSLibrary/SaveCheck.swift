@@ -1,0 +1,66 @@
+import CryptoKit
+import Foundation
+
+/// A save that found its file changed on disk, gone, or never read, so it left `file` as it was and wrote the app's version to `copy` beside it
+/// (ADR 0013, section 2). The copy keeps the kind's extension, so the library lists it as another file with the same `id` (ADR 0007, rule 6).
+public struct SaveConflict: Error, Equatable, Sendable {
+    public let file, copy: URL
+}
+
+/// The SHA-256 of each library file the app read or wrote, by file, and the file of each item, by `id`, so a save never overwrites a file changed
+/// elsewhere (ADR 0013, section 2). It has no lock: the app uses it only on the serial queue that does its file work.
+public final class SaveCheck: @unchecked Sendable {
+    private var hashes: [URL: Data] = [:], files: [UUID: URL] = [:]
+    /// What a file whose save found a conflict is recorded as: no SHA-256 is empty, so every later save goes to a copy until it is read again.
+    private static let conflicted = Data()
+
+    public init() {}
+
+    /// Records the bytes of item `id` read from `file`, the version the app opened, so a save of it that was in conflict writes over it again.
+    public func record(_ data: Data, of file: URL, id: UUID) { (hashes[Self.key(file)], files[id]) = (Self.hash(data), Self.key(file)) }
+
+    /// Writes item `id` atomically to its file, the one it was last read from or written to in `target`'s folder (over `target`, which can be a
+    /// conflict copy holding its `id`), else `target`, and returns it. The file must hold the bytes last read or written there, or, never read, be
+    /// missing; otherwise it is left untouched, `data` goes atomically to a new conflict copy beside it, and `SaveConflict` is thrown.
+    func write(_ data: Data, to target: URL, id: UUID) throws -> URL {
+        let key = Self.key(target), folder = key.deletingLastPathComponent()
+        let file = files[id].flatMap { $0.deletingLastPathComponent() == folder ? $0 : nil } ?? key
+        let onDisk = FileManager.default.fileExists(atPath: file.path) ? Self.hash(try Data(contentsOf: file)) : nil
+        guard onDisk == hashes[file] else {
+            hashes[file] = Self.conflicted
+            let copy = Self.conflictCopy(of: file)
+            try data.write(to: copy, options: .atomic)
+            throw SaveConflict(file: file, copy: copy)
+        }
+        try data.write(to: file, options: .atomic)
+        (hashes[file], files[id]) = (Self.hash(data), file)
+        return file == key ? target : file
+    }
+
+    private static func hash(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+    /// A file by its folder with symbolic links resolved, as a folder listing names it, and its name, which may be gone.
+    private static func key(_ file: URL) -> URL { file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent) }
+
+    private static let stamp: DateFormatter = {
+        let formatter = DateFormatter()
+        (formatter.calendar, formatter.locale, formatter.dateFormat) = (Calendar(identifier: .gregorian), Locale(identifier: "en_US_POSIX"), "yyyy-MM-dd HHmmss")
+        return formatter
+    }()
+
+    /// `<name> (conflict <yyyy-MM-dd HHmmss>).<kind>.json` beside `file`, with ` 2`, ` 3` and so on after the time while that name is taken.
+    private static func conflictCopy(of file: URL) -> URL {
+        let kind = ".\(file.deletingPathExtension().pathExtension).\(file.pathExtension)", name = file.deletingPathExtension().deletingPathExtension().lastPathComponent
+        let time = stamp.string(from: Date()), folder = file.deletingLastPathComponent()
+        return (1...).lazy.map { folder.appendingPathComponent("\(name) (conflict \(time)\($0 == 1 ? "" : " \($0)"))\(kind)") }
+            .first { !FileManager.default.fileExists(atPath: $0.path) }!
+    }
+}
+
+extension Library {
+    /// The one write of songs, plans and presentations, atomic and through `checking` when given; returns the file written.
+    func write(_ data: Data, to url: URL, id: UUID, checking: SaveCheck?) throws -> URL {
+        if let checking { return try checking.write(data, to: url, id: id) }
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+}

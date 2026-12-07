@@ -21,17 +21,16 @@ extension Library {
     private var slideImagesFolder: URL { folder.appendingPathComponent("Media/Presentations") }
 
     /// Writes a valid presentation atomically to the file found to hold its `id`, or else to
-    /// `Presentations/<slug>-<8 hex of id>.presentation.json`. An invalid presentation throws and nothing is written.
+    /// `Presentations/<slug>-<8 hex of id>.presentation.json`. An invalid presentation throws and nothing is written. `checking` is as for songs.
     @discardableResult
-    public func save(_ presentation: Presentation) throws -> URL {
+    public func save(_ presentation: Presentation, checking: SaveCheck? = nil) throws -> URL {
         try presentation.validate()
         let short = presentation.id.uuidString.lowercased().prefix(8)
         let name = "\(Self.slug(presentation.title, fallback: "presentation"))-\(short).presentation.json"
         let found = try file(holding: presentation.id, in: presentationsFolder, kind: "presentation", expected: name,
                              holdsAnotherID: { _ in false }) { (try? Presentation.decode(from: $0))?.id }
         let url = presentationsFolder.appendingPathComponent(found ?? name)
-        try presentation.encoded().write(to: url, options: .atomic)
-        return url
+        return try write(presentation.encoded(), to: url, id: presentation.id, checking: checking)
     }
 
     /// Reads and validates the presentation file at `url`.
@@ -47,16 +46,18 @@ extension Library {
     }
 
     /// Sets how every image of the presentation file holding `id` fills the screen, saves the file through `save`, and returns the presentation;
-    /// nil when no valid file holds it, with nothing written.
-    public func setScaling(_ scaling: PresentationImageScaling, ofPresentation id: UUID) throws -> Presentation? {
+    /// nil when no valid file holds it, with nothing written. It edits the file as read now, so with `checking` that read is recorded as opened.
+    public func setScaling(_ scaling: PresentationImageScaling, ofPresentation id: UUID, checking: SaveCheck? = nil) throws -> Presentation? {
         guard let stored = try presentations().presentations.first(where: { $0.presentation.id == id }) else { return nil }
-        var edited = stored.presentation
+        let data = try Data(contentsOf: stored.url), read = try Presentation.decode(from: data)
+        checking?.record(data, of: stored.url, id: id)
+        var edited = read
         for slide in edited.slides.indices {
             for element in edited.slides[slide].elements.indices where edited.slides[slide].elements[element].kind == .image {
                 edited.slides[slide].elements[element].scaling = scaling
             }
         }
-        if edited != stored.presentation { try save(edited) }
+        if edited != read { try save(edited, checking: checking) }
         return edited
     }
 

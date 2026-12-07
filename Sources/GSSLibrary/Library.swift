@@ -60,21 +60,21 @@ public struct Library: Equatable, Sendable {
     }
 
     /// Writes a valid song atomically: to `existingFile` when the caller knows the file that holds its `id`, else to the file
-    /// found to hold its `id`, or else to `Songs/<slug>-<8 hex of id>.song.json`.
+    /// found to hold its `id`, or else to `Songs/<slug>-<8 hex of id>.song.json`. With `checking`, the song goes to the file it was read from
+    /// or written to, and a file changed elsewhere is kept, with `SaveConflict` thrown once the song is written beside it (`SaveCheck`).
     @discardableResult
-    public func save(_ song: Song, existingFile: URL? = nil) throws -> URL {
-        try save(song, existingFile: existingFile) { _ in false }
+    public func save(_ song: Song, existingFile: URL? = nil, checking: SaveCheck? = nil) throws -> URL {
+        try save(song, existingFile: existingFile, checking: checking) { _ in false }
     }
 
-    /// `save(_:existingFile:)`; when searching, files whose name `holdsAnotherID` accepts are not read.
-    func save(_ song: Song, existingFile: URL?, holdsAnotherID: (String) -> Bool) throws -> URL {
+    /// `save(_:existingFile:checking:)`; when searching, files whose name `holdsAnotherID` accepts are not read.
+    func save(_ song: Song, existingFile: URL?, checking: SaveCheck? = nil, holdsAnotherID: (String) -> Bool) throws -> URL {
         try song.validate()
         let name = "\(Self.slug(song.title))-\(song.id.uuidString.lowercased().prefix(8)).song.json"
         let found = existingFile == nil ? try file(holding: song.id, in: songsFolder, kind: "song", expected: name,
                                                    holdsAnotherID: holdsAnotherID) { (try? Song.decode(from: $0))?.id } : nil
         let url = existingFile ?? songsFolder.appendingPathComponent(found ?? name)
-        try song.encoded().write(to: url, options: .atomic)
-        return url
+        return try write(song.encoded(), to: url, id: song.id, checking: checking)
     }
 
     /// The name of the file in `folder` ending in `.<kind>.json` whose `read` gives `id`. Reads first the expected name, then

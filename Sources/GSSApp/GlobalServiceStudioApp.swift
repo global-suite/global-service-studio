@@ -70,10 +70,13 @@ public enum GlobalServiceStudioApp {
     /// Asks to save unsaved changes to the service before quitting, then waits for every write already asked for, so none is lost:
     /// `.terminateLater` leaves the main thread free to apply their results, and only a failed write keeps the app open, with its alert.
     /// A quit that goes ahead removes the unclean-exit marker first (ADR 0013, section 1).
+    /// A save that found its file changed outside the app is not a failed write: the operator's version is on disk in the conflict copy, so the
+    /// quit goes ahead, once its alert, shown modally while quitting, is read (ADR 0013, section 2).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard windowController.mayReplaceService(quitting: true) else { return .terminateCancel }
-        state.finishWrites { [recovery] finished in
-            guard finished else { return NSApp.reply(toApplicationShouldTerminate: false) }
+        windowController.showsAlertsModally = true
+        guard windowController.mayReplaceService(quitting: true) else { windowController.showsAlertsModally = false; return .terminateCancel }
+        state.finishWrites { [recovery, windowController] finished in
+            guard finished else { windowController.showsAlertsModally = false; return NSApp.reply(toApplicationShouldTerminate: false) }
             recovery.quit { NSApp.reply(toApplicationShouldTerminate: true) }
         }
         return .terminateLater
