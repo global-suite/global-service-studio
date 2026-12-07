@@ -33,7 +33,7 @@ extension Library {
 
     /// Resolves `conflict` and returns whether its file still holds the item. Every copy of the item goes to the Trash through `trash`, never
     /// deleted, or, when that fails, to a folder of this library in `discarded`; the version kept is `conflict.copy`. `keepDisk` keeps only the
-    /// file. `keepMine` writes the copy's bytes beside the file, moves the file to the Trash, then moves them in its place, recorded in `checking`;
+    /// file. `keepMine` writes the copy's bytes beside the file, swaps them atomically with it, recorded in `checking`, then trashes the file;
     /// a file holding another item stays, and they go beside it. `keepBoth` saves the copy's item as a new item, with an `id` derived from the copy,
     /// so a retry finds it instead of adding another, and the title `title` gives; the file stays.
     public func resolve(_ conflict: SaveConflict, _ choice: ConflictChoice, title: (String) -> String, checking: SaveCheck, trash: (URL) throws -> Void,
@@ -53,10 +53,17 @@ extension Library {
             let target = onDisk || !files.fileExists(atPath: file.path) ? file
                 : file.deletingPathExtension().deletingPathExtension().appendingPathExtension("\(conflict.id.uuidString.prefix(8).lowercased()).\(conflict.kind).json")
             let temp = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).resolving")
+            let backup = target.deletingLastPathComponent().appendingPathComponent("\(target.deletingPathExtension().lastPathComponent) (replaced).json")
             try data.write(to: temp, options: .atomic)
-            do { if onDisk { try discard(file) } } catch { try? files.removeItem(at: temp); throw error }
-            try files.moveItem(at: temp, to: target)
+            do {
+                // A file at the path, the item's or the operator's version from an earlier attempt, is swapped atomically, never leaving it empty.
+                if files.fileExists(atPath: backup.path) { try discard(backup) }
+                if files.fileExists(atPath: target.path) {
+                    _ = try files.replaceItemAt(target, withItemAt: temp, backupItemName: backup.lastPathComponent, options: .withoutDeletingBackupItem)
+                } else { try files.moveItem(at: temp, to: target) }
+            } catch { try? files.removeItem(at: temp); throw error }
             checking.record(try checking.read(from: target), of: target, id: conflict.id)
+            if files.fileExists(atPath: backup.path) { try discard(backup) }
         case .keepBoth:
             let newID = Array(SHA256.hash(data: Data((conflict.copy.lastPathComponent + conflict.id.uuidString).utf8))).withUnsafeBufferPointer { NSUUID(uuidBytes: $0.baseAddress) as UUID }
             switch conflict.kind {

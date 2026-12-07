@@ -23,7 +23,7 @@ import XCTest
         let diagnostics = Diagnostics(folder: journal), failures = OSAllocatedUnfairLock(initialState: trashFailures)
         let state = AppState(settings: nil, diagnostics: diagnostics, trash: { url in
             if failures.withLock({ $0 -= 1; return $0 >= 0 }) { throw CocoaError(.featureUnsupported) }
-            try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(UUID().uuidString + url.lastPathComponent)) // names never clash, as in the Trash
             afterTrash(url)
         }, discarded: trashFailures == .max ? discarded : nil)
         state.perform(.chooseLibraryFolder(folder))
@@ -193,23 +193,38 @@ import XCTest
         }
         resolve(state, .keepMine)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.deletingLastPathComponent().path)
-        let names = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
-        XCTAssertTrue(names.contains(url.lastPathComponent) || names.contains(".\(url.lastPathComponent).resolving"), "\(names)")
+        XCTAssertEqual(try Plan.decode(from: Data(contentsOf: url)).title, "My Edit", "the path always holds a file")
     }
 
-    func testKeepMyVersionNeverTrashesAnotherItemAtItsPath() throws {
-        let (state, url, diagnostics) = try serviceInConflict(removed: true)
+    /// A file holding another item at the path is never trashed; the operator's version goes beside it, also when retried after a failure.
+    func testKeepMyVersionBesideAnotherItemResolvesOnRetry() throws {
+        let (state, url, diagnostics) = try serviceInConflict(removed: true, trashFailures: 1)
         try Plan(title: "Other", date: "2026-11-15", items: []).encoded().write(to: url)
         resolve(state, .keepMine)
+        XCTAssertNotNil(state.conflicts[state.program.plan.id])
+        XCTAssertFalse(try journal(diagnostics).contains("conflictResolved"))
+        resolve(state, .keepMine)
+        XCTAssertEqual(state.conflicts, [:])
+        let names = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        XCTAssertFalse(names.contains { $0.hasSuffix(".resolving") }, "\(names)")
         XCTAssertEqual(try titles(in: url.deletingLastPathComponent())[url.lastPathComponent], "Other")
         XCTAssertEqual(Set(try titles(in: url.deletingLastPathComponent()).values), ["Other", "My Edit"])
-        XCTAssertEqual(Array(try titles(in: trash).values), ["My Edit"])
         XCTAssertTrue(try journal(diagnostics).contains(#""activity":"restoreMine""#))
     }
 
-    func testOnlyKeepMyVersionResolvesTheServiceWhileItIsOnAir() throws {
+    /// Going on air while a resolution runs keeps the service on air: it is not reopened, and a later save still goes through the check. Then,
+    /// on air, only Keep My Version resolves it.
+    func testGoingOnAirBeforeAResolutionAppliesKeepsTheServiceOnAir() throws {
         let (state, url, _) = try serviceInConflict()
+        state.perform(.resolveConflict(state.program.plan.id, .keepDisk))
         state.perform(.nextSlide)
+        settle(state, turns: 6)
+        XCTAssertTrue(state.isOnAir)
+        XCTAssertEqual(state.program.plan.title, "My Edit")
+        XCTAssertEqual(state.alert?.title, Strings.text("Open the service again once it is off air to see the version kept."))
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertEqual(try titles(in: url.deletingLastPathComponent())[url.lastPathComponent], "Disk", "the resolved file is not overwritten")
         XCTAssertTrue(state.waitsForOffAir(state.program.plan.id))
         for choice in [ConflictChoice.keepDisk, .keepBoth] { resolve(state, choice) }
         XCTAssertEqual(state.alert?.title, Strings.text("Resolve this conflict after the service is off air."))

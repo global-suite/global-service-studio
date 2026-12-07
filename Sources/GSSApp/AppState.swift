@@ -700,7 +700,11 @@ public typealias ScreenID = UInt32
                 let name = onDisk || choice == .keepBoth ? choice.rawValue : choice == .keepMine ? "restoreMine" : "discardMine"
                 self.diagnostics.record(DiagnosticEvent(name: "conflictResolved", kind: conflict.kind == "plan" ? "service" : conflict.kind, activity: name), .library)
                 self.conflicts[id] = nil
-                if choice != .keepMine, self.program.plan.id == id { self.perform(onDisk ? .openService(conflict.file) : .newService) }
+                if choice != .keepMine, self.program.plan.id == id {
+                    // Gone on air since asked: the service on air stays, still recorded in conflict, so a save of it writes a copy, never over the files.
+                    if self.isOnAir { self.alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
+                    else { self.perform(onDisk ? .openService(conflict.file) : .newService) }
+                }
                 if choice != .keepMine, self.song.id == id, self.openSongFile != nil { self.perform(onDisk ? .openLibrarySong(conflict.file) : .loadSong(SampleSong.song)) }
                 self.openLibraryIndex()
             }
