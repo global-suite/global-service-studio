@@ -230,8 +230,6 @@ public typealias ScreenID = UInt32
     private let trash: @Sendable (URL) throws -> Void
     /// Where such a file goes, in a folder per library, when its volume has no Trash; nil throws instead.
     private let discarded: URL?
-    /// `~/Library/Application Support/GlobalServiceStudio/Discarded`, outside the library folder, so no sync tool copies it.
-    public static let discardedFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("GlobalServiceStudio/Discarded")
 
     /// The file the service was opened from or saved to; nil for a service never saved.
     @Published public private(set) var serviceFile: URL? { didSet { recordPosition() } }
@@ -302,7 +300,7 @@ public typealias ScreenID = UInt32
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil),
-                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = AppState.discardedFolder) {
+                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = nil) {
         // The Trash is the default in the body, not the parameter: Swift 6.1 (CI) crashes lowering a throwing closure as a default argument.
         let trash = trash ?? { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
         (self.indexURL, self.indexQueue, self.diagnostics, self.recovery, self.trash, self.discarded) = (indexURL, indexQueue, diagnostics, recovery, trash, discarded)
