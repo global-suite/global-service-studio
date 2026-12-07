@@ -304,3 +304,5 @@
 /* Alert title when a save found the song file changed or removed outside the app; the app's version was saved as a copy. */ "The song was changed outside the app." = "The song was changed outside the app.";
 /* Alert title when a save found the presentation file changed or removed outside the app; the app's version was saved as a copy. */ "The presentation was changed outside the app." = "The presentation was changed outside the app.";
 /* Alert message under a "changed outside the app" title; %@ is the file name of the copy that holds the operator's version. */ "The file was not overwritten. Your version was saved in the same folder as “%@”." = "The file was not overwritten. Your version was saved in the same folder as “%@”.";
+/* Alert title when resolving a save conflict (keep the version on disk, yours or both) fails. */ "The conflict could not be resolved." = "The conflict could not be resolved.";
+/* Title of the separate item Keep Both makes from the app's version of an item in conflict; %@ is the item's title. */ "%@ (copy)" = "%@ (copy)";

@@ -124,6 +124,9 @@ public enum AppCommand: Equatable, Sendable {
     case resumeService
     /// Hides the resume offer, or the list of what a resume could not restore; changes nothing else.
     case dismissResume
+
+    /// Resolves the conflict of the item with this id in `conflicts` (ADR 0013, section 2); Keep My Version is asked for only after the operator confirms.
+    case resolveConflict(UUID, ConflictChoice)
 }
 
 /// A file of the library the list cannot show, with the localized reason.
@@ -218,6 +221,13 @@ public typealias ScreenID = UInt32
     private let saveCheck = SaveCheck()
     /// Counts the background choices of each song and part, so an import that finishes after a newer choice for that part is dropped (S1c).
     private var songBackgroundChoices: [String: Int] = [:]
+    /// The items whose save left a conflict copy in the library, by `id` (ADR 0013, section 2): set at once by a save in conflict and listed from
+    /// the copies on disk whenever the library is listed, so they survive a relaunch; a resolution clears its item.
+    @Published public private(set) var conflicts: [UUID: SaveConflict] = [:]
+    /// Counts conflict lists, so a list that finishes after a newer one is dropped.
+    private var conflictLoads = 0
+    /// Moves a discarded or replaced library file to the Trash, on `fileQueue`; tests use a folder of their own.
+    private let trash: @Sendable (URL) throws -> Void
 
     /// The file the service was opened from or saved to; nil for a service never saved.
     @Published public private(set) var serviceFile: URL? { didSet { recordPosition() } }
@@ -287,8 +297,9 @@ public typealias ScreenID = UInt32
     private var resumeChoices: (background: Int?, video: Int?) = (nil, nil)
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
-                diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil)) {
-        (self.indexURL, self.indexQueue, self.diagnostics, self.recovery) = (indexURL, indexQueue, diagnostics, recovery)
+                diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil),
+                trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
+        (self.indexURL, self.indexQueue, self.diagnostics, self.recovery, self.trash) = (indexURL, indexQueue, diagnostics, recovery, trash)
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
@@ -484,6 +495,7 @@ public typealias ScreenID = UInt32
         case .dismissResume:
             (resumeOffer, resumeProblems) = (nil, nil)
             if holdsRecord, !isResuming { releaseRecord() }
+        case .resolveConflict(let id, let choice): resolveConflict(id, choice)
         default: performService(command)
         }
     }
@@ -660,9 +672,33 @@ public typealias ScreenID = UInt32
         let (kind, title) = name.hasSuffix(".plan.json") ? ("service", "The service was changed outside the app.")
             : name.hasSuffix(".presentation.json") ? ("presentation", "The presentation was changed outside the app.") : ("song", "The song was changed outside the app.")
         diagnostics.record(DiagnosticEvent(name: "saveConflict", kind: kind), .library)
+        conflicts[conflict.id] = conflict
         alert = AppAlert(title: Strings.text(title), message: String(format: Strings.text("The file was not overwritten. Your version was saved in the same folder as “%@”."),
                                                                      conflict.copy.lastPathComponent))
         openLibraryIndex()
+    }
+
+    /// Resolves the conflict of item `id` on `fileQueue`, after the saves asked for before it, then journals the choice and the kind of item, never a
+    /// title or path, and lists the library again. Keeping the version on disk, alone or with the copy, reopens the open service or song from its
+    /// file, which records its bytes again.
+    private func resolveConflict(_ id: UUID, _ choice: ConflictChoice) {
+        guard let conflict = conflicts[id] else { return }
+        let check = saveCheck, trash = trash, format = Strings.text("%@ (copy)")
+        saveInOrder { [weak self] in
+            self?.write("The conflict could not be resolved.", {
+                try Library.open($0).resolve(conflict, choice, title: { String(format: format, $0) }, checking: check, trash: trash)
+            }) { [weak self] onDisk in
+                guard let self else { return }
+                let name = onDisk ? choice.rawValue : choice == .keepMine ? "restoreMine" : "discardMine"
+                self.diagnostics.record(DiagnosticEvent(name: "conflictResolved", kind: conflict.kind == "plan" ? "service" : conflict.kind, activity: name), .library)
+                self.conflicts[id] = nil
+                if onDisk, choice != .keepMine {
+                    if self.program.plan.id == id { self.perform(.openService(conflict.file)) }
+                    else if self.song.id == id, self.openSongFile != nil { self.perform(.openLibrarySong(conflict.file)) }
+                }
+                self.openLibraryIndex()
+            }
+        }
     }
 
     /// Records the bytes of item `id` the operator opened from a library file once the read is applied, on `fileQueue` before any later save;
@@ -1179,6 +1215,7 @@ public typealias ScreenID = UInt32
     private func openLibraryIndex() {
         loadPresentations()
         loadPlans()
+        loadConflicts()
         libraryLoads += 1
         let load = libraryLoads, folder = libraryFolder
         (index, invalidFiles) = (nil, [])
@@ -1224,6 +1261,17 @@ public typealias ScreenID = UInt32
         readFiles({ try Self.chosenLibrary(chosen)?.plans() }) { [weak self] read in
             guard let self, load == self.planLoads, case .success(let listed) = read else { return }
             if listed?.plans != self.libraryPlans?.plans { self.libraryPlans = listed }
+        }
+    }
+
+    /// Lists the conflict copies of the library for `conflicts` like `loadPlans`.
+    private func loadConflicts() {
+        conflictLoads += 1
+        let load = conflictLoads, chosen = chosenFolder
+        readFiles({ try Self.chosenLibrary(chosen)?.conflicts() ?? [] }) { [weak self] read in
+            guard let self, load == self.conflictLoads, case .success(let listed) = read else { return }
+            let conflicts = Dictionary(listed.map { ($0.id, $0) }) { first, _ in first }
+            if conflicts != self.conflicts { self.conflicts = conflicts }
         }
     }
 

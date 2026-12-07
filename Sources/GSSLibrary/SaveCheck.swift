@@ -3,8 +3,13 @@ import Foundation
 
 /// A save that found its file changed on disk, gone, or never read, so it left `file` as it was and wrote the app's version to `copy` beside it
 /// (ADR 0013, section 2). The copy keeps the kind's extension, so the library lists it as another file with the same `id` (ADR 0007, rule 6).
+/// `Library.conflicts()` lists the copies still in the library the same way, until a resolution moves them to the Trash.
 public struct SaveConflict: Error, Equatable, Sendable {
     public let file, copy: URL
+    /// The item's `id`.
+    public let id: UUID
+    /// `song`, `plan` or `presentation`, from the file name.
+    public var kind: String { copy.deletingPathExtension().pathExtension }
 }
 
 /// The bytes of a library file as read, with the number of saves run before the read (`SaveCheck.read(from:)`).
@@ -46,16 +51,19 @@ public final class SaveCheck: @unchecked Sendable {
             hashes[file] = Self.conflicted
             let copy = Self.conflictCopy(of: file)
             try data.write(to: copy, options: .atomic)
-            throw SaveConflict(file: file, copy: copy)
+            throw SaveConflict(file: file, copy: copy, id: id)
         }
         try data.write(to: file, options: .atomic)
         (hashes[file], files[id]) = (Self.hash(data), file)
         return file == key ? target : file
     }
 
+    /// Makes `file`, just moved to the Trash by a conflict resolution, item `id`'s file with no record, so the next write puts the app's version there.
+    func cleared(_ file: URL, id: UUID) { (hashes[Self.key(file)], files[id]) = (nil, Self.key(file)) }
+
     private static func hash(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
     /// A file by its folder with symbolic links resolved, as a folder listing names it, and its name, which may be gone.
-    private static func key(_ file: URL) -> URL { file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent) }
+    static func key(_ file: URL) -> URL { file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent) }
 
     private static let stamp: DateFormatter = {
         let formatter = DateFormatter()

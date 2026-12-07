@@ -20,7 +20,7 @@ final class BlockingCallTests: XCTestCase {
         ("Diagnostics.swift", "a file opened for writing", 1, "DiagnosticJournal.write appends an event on the journal's own queue (ADR 0014)"),
         ("AppState.swift", "Data(contentsOf:)", 3, "reads songs, presentations and templates added to or starting a service, in readInOrder or loadService closures, on fileQueue"),
         ("AppState.swift", "SaveCheck.read(from:)", 3, "reads the songs and services the operator opens, including the one Resume Service reads again, in readInOrder or loadService closures, on fileQueue"),
-        ("AppState.swift", "Library.open", 8, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
+        ("AppState.swift", "Library.open", 9, "in readFiles, readInOrder, loadService and write closures, on fileQueue"),
         ("AppState.swift", "Library.open", 1, "chosenLibrary, run by loadPresentations and loadPlans on fileQueue and by loadMedia on mediaQueue"),
         ("AppState.swift", "Library.open", 1, "importMedia, on mediaQueue"),
         ("AppState.swift", "Library.open", 1, "openLibraryIndex, on indexQueue"),
