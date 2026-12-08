@@ -321,7 +321,7 @@ public typealias ScreenID = UInt32
     /// Whether the question before the service is replaced or the app quits is open; its answer decides whether the service is written.
     var asksAboutService = false
     /// Whether the operator answered Don't Save for the changes of the open service: autosave never writes them, until the service is edited
-    /// again, another one starts, or `resumeAutosave` (a cancelled quit).
+    /// again or another one starts; a cancelled quit keeps it (owner's rule).
     var discardsService = false
     /// The wait after the last edit.
     private(set) var autosaveTimer: Timer?
@@ -910,9 +910,9 @@ public typealias ScreenID = UInt32
         return true
     }
 
-    /// Autosaves again after the question was cancelled or quitting was: Don't Save no longer applies, and what is unsaved waits for the next pause.
+    /// Autosaves again after the question was cancelled or quitting was: what is unsaved waits for the next pause. A Don't Save already
+    /// answered still holds for the service until it is edited again (owner's rule).
     func resumeAutosave() {
-        discardsService = false
         if hasUnsavedServiceChanges || unsavedSong != nil { scheduleAutosave() }
     }
 

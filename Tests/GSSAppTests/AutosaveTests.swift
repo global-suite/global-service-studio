@@ -220,9 +220,13 @@ import XCTest
         settle(state, turns: 3)
         XCTAssertEqual(written, true)
         XCTAssertEqual(try title(url), "Invented", "Don't Save is kept")
+        // The owner's rule: Don't Save holds while the app stays open after a cancelled quit, until the service is edited again.
         state.resumeAutosave()
         pause(state)
-        XCTAssertEqual(try title(url), "Not Kept", "a cancelled quit autosaves again")
+        XCTAssertEqual(try title(url), "Invented", "Don't Save still holds after a cancelled quit")
+        edit(state, "Kept Later")
+        pause(state)
+        XCTAssertEqual(try title(url), "Kept Later", "a later edit autosaves again")
     }
 
     /// B1: Cancel keeps the service and its changes, so autosave waits to write them again.
