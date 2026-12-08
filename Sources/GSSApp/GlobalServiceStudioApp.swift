@@ -18,7 +18,7 @@ public enum GlobalServiceStudioApp {
     private let diagnostics = Diagnostics(folder: Diagnostics.defaultFolder)
     private let recovery = Recovery(folder: Recovery.defaultFolder)
     private lazy var state = AppState(settings: settings, indexURL: LibraryIndex.defaultURL, diagnostics: diagnostics, recovery: recovery,
-                                             discarded: Recovery.discardedFolder, autosaveDelay: 1.5, drafts: Recovery.draftsFolder)
+                                             discarded: Recovery.discardedFolder, autosaveDelay: 1.5, drafts: Recovery.draftsFolder, watchesLibrary: true)
     private lazy var settingsWindow = SettingsWindowController(state: state, settings: settings)
     private lazy var windowController = MainWindowController(state: state)
     private lazy var audienceOutput = AudienceOutputController(state: state, operatorWindow: windowController.window)

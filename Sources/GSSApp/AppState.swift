@@ -325,14 +325,17 @@ public typealias ScreenID = UInt32
     var discardsService = false
     /// The wait after the last edit.
     private(set) var autosaveTimer: Timer?
+    /// Whether the library folder is watched with FSEvents while open (ADR 0007, rule 2); tests deliver changes to `libraryChanged` instead.
+    private let watchesLibrary: Bool
+    private(set) var watcher: LibraryWatcher?
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil),
-                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = nil, autosaveDelay: TimeInterval? = nil, drafts: URL? = nil) {
+                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = nil, autosaveDelay: TimeInterval? = nil, drafts: URL? = nil, watchesLibrary: Bool = false) {
         // The Trash is the default in the body, not the parameter: Swift 6.1 (CI) crashes lowering a throwing closure as a default argument.
         let trash = trash ?? { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
         (self.indexURL, self.indexQueue, self.diagnostics, self.recovery, self.trash, self.discarded) = (indexURL, indexQueue, diagnostics, recovery, trash, discarded)
-        (self.autosaveDelay, self.drafts) = (autosaveDelay, drafts)
+        (self.autosaveDelay, self.drafts, self.watchesLibrary) = (autosaveDelay, drafts, watchesLibrary)
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
@@ -1421,6 +1424,9 @@ public typealias ScreenID = UInt32
 
     /// Opens and reconciles the index off the main thread, then shows it on the main thread; until then the list is empty.
     private func openLibraryIndex() {
+        if watchesLibrary, watcher?.folder != libraryFolder {
+            watcher = LibraryWatcher(folder: libraryFolder) { [weak self] change in DispatchQueue.main.async { self?.libraryChanged(change) } }
+        }
         loadPresentations()
         loadPlans()
         loadConflicts()
@@ -1446,6 +1452,70 @@ public typealias ScreenID = UInt32
                     self.index = index
                 }
                 self.showLibrary(problems: true)
+            }
+        }
+    }
+
+    /// Handles what FSEvents reported in the library (ADR 0013, section 3), as a step on `fileQueue`, in order with reads and saves. A file holding
+    /// the bytes last read or written there is the app's own write and ignored (ADR 0007, rule 4); a conflict copy only refreshes the lists. A
+    /// rescan checks every item file, and the open ones gone. Journaled by counts only.
+    func libraryChanged(_ change: LibraryChange) {
+        let check = saveCheck, chosen = chosenFolder, gone = [serviceFile, openSongFile].compactMap { $0 }
+        let reported: [URL]? = if case .files(let files) = change { files } else { nil }
+        if reported?.contains(where: { $0.pathComponents.contains("Media") }) ?? true { loadMedia() }
+        readInOrder({ () throws -> [LibraryFileChange] in
+            let list = { (folder: URL) in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] }
+            let files = try reported ?? gone.filter { !FileManager.default.fileExists(atPath: $0.path) }
+                + (Self.chosenLibrary(chosen).map { list($0.songsFolder) + list($0.plansFolder) + list($0.presentationsFolder) } ?? [])
+            return Set(files.map(\.standardizedFileURL)).sorted { $0.path < $1.path }.compactMap { file in
+                guard let kind = Self.kind(of: file), let change = check.change(of: file) else { return nil }
+                guard !file.lastPathComponent.contains(" (conflict ") else { return (file, change.read, nil, nil) }
+                return (file, change.read, change.id, change.read.flatMap { try? ConflictVersions.version(kind, $0.data) })
+            }
+        }) { [weak self] read in self?.apply((try? read.get()) ?? [], rescan: reported == nil) }
+    }
+
+    /// An item file changed outside the app: its bytes, nil when gone, the item last read from or written to it, and the item it holds now.
+    private typealias LibraryFileChange = (file: URL, read: FileRead?, id: UUID?, version: ConflictVersions.Version?)
+
+    /// The kind of an item file of the library, by its folder and name; nil for any other file.
+    private nonisolated static func kind(of file: URL) -> ConflictKind? {
+        guard !file.lastPathComponent.hasPrefix("."), file.pathExtension == "json" else { return nil }
+        switch (file.deletingLastPathComponent().lastPathComponent, file.deletingPathExtension().pathExtension) {
+        case ("Songs", "song"): return .song
+        case ("Plans", "plan"): return .plan
+        case ("Presentations", "presentation"): return .presentation
+        default: return nil
+        }
+    }
+
+    /// Applies the item files changed outside the app, then lists the library again. The open service or prepared song read from or written to a
+    /// changed file becomes a conflict when it has unsaved edits, saved to a copy like any save that finds its file changed, else is reloaded,
+    /// which records its bytes; the songs and presentations of the program are reloaded like a kept version (`reloadKept`). Nothing on air
+    /// changes: the service on air keeps its version until opened again. An item gone keeps its content and its record, so its next save goes to
+    /// a copy; an item in conflict waits for the conflict view.
+    private func apply(_ changes: [LibraryFileChange], rescan: Bool) {
+        if rescan || !changes.isEmpty {
+            diagnostics.record(DiagnosticEvent(name: rescan ? "libraryRescanned" : "libraryChanged", activity: "files=\(changes.count)"), .library)
+            openLibraryIndex()
+        }
+        for change in changes {
+            guard let id = change.version?.header.id ?? change.id, conflicts[id] == nil else { continue }
+            let opened = change.id == id
+            if opened, id == program.plan.id, hasUnsavedServiceChanges, !discardsService { saveService(); continue }
+            if opened, id == song.id, unsavedSong?.id == id {
+                if (try? song.validate()) != nil { unsavedSong = nil; saveInOrder { [weak self, song] in self?.saveSong(song) } }
+                continue
+            }
+            switch change.version {
+            case .plan(let plan)? where opened && id == program.plan.id:
+                if isOnAir { alert = AppAlert(title: Strings.text("Open the service again once it is off air to see the version kept."), message: "") }
+                else { loadService { _ in (plan, change.file, change.read) } }
+            case .song(let edited)?:
+                if opened, id == song.id { open(edited, from: change.file, read: change.read) }
+                reloadKept(.song(edited))
+            case .presentation(let deck)?: reloadKept(.presentation(deck))
+            default: break
             }
         }
     }

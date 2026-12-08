@@ -41,6 +41,14 @@ public final class SaveCheck: @unchecked Sendable {
         (hashes[Self.key(file)], files[id], copies[Self.key(file)]) = (Self.hash(read.data), Self.key(file), nil)
     }
 
+    /// What a change FSEvents reported in `file` is (ADR 0007, rule 4): nil when it holds the bytes last read or written there, the app's own
+    /// write; else its bytes now, nil when it is gone or unreadable, and the `id` of the item last read from or written to it, if any.
+    public func change(of file: URL) -> (read: FileRead?, id: UUID?)? {
+        let key = Self.key(file), read = try? read(from: key)
+        if let read, hashes[key] == Self.hash(read.data) { return nil }
+        return (read, files.first { $0.value == key }?.key)
+    }
+
     /// Writes item `id` atomically to its file, the one it was last read from or written to in `target`'s folder (over `target`, which can be a
     /// conflict copy holding its `id`), else `target`, and returns it. The file must hold the bytes last read or written there, or, never read, be
     /// missing; otherwise it is left untouched, `data` goes atomically to its conflict copy, a new one beside it unless a save since its last

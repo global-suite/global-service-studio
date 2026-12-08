@@ -49,6 +49,8 @@ Status: the conflict check is built (`Sources/GSSLibrary/SaveCheck.swift`, issue
 
 ADR 0007 rules 2 and 4 are built before the first public release, not after it. An item changed on disk that has no unsaved edits in the app is reloaded; one that does becomes a conflict, as above. A change to the live plan never changes the slide on air.
 
+Status: watching is built (`Sources/GSSLibrary/LibraryWatcher.swift`, `AppState.libraryChanged`, issue #184): the open library is watched with FSEvents, the app's own writes are recognised by their content hash, the open service, prepared song and items of the program are reloaded or become conflicts as above, a service on air keeps its version until opened again, an item deleted on disk stays open and its next save goes to a conflict copy, and dropped events rescan the library.
+
 ### 4. Scheduled local backups
 
 - **What:** the JSON files of the library folder and `library.json`. Media is excluded: it is large, and it is referenced by content hash, so it can be found again (section 5).
