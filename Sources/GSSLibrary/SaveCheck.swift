@@ -41,6 +41,12 @@ public final class SaveCheck: @unchecked Sendable {
         (hashes[Self.key(file)], files[id], copies[Self.key(file)]) = (Self.hash(read.data), Self.key(file), nil)
     }
 
+    /// `record`, only when no file is recorded for item `id`, so the file a read or save chose for it stays its file.
+    public func recordUnknown(_ read: FileRead, of file: URL, id: UUID) { if files[id] == nil { record(read, of: file, id: id) } }
+
+    /// The files recorded for an item, which a rescan checks again.
+    public var recordedFiles: [URL] { Array(files.values) }
+
     /// What a change FSEvents reported in `file` is (ADR 0007, rule 4): nil when it holds the bytes last read or written there, the app's own
     /// write; else its bytes now, nil when it is gone or unreadable, and the `id` of the item last read from or written to it, if any.
     public func change(of file: URL) -> (read: FileRead?, id: UUID?)? {

@@ -10,9 +10,9 @@ import XCTest
 @MainActor final class LibraryWatchingTests: XCTestCase {
     private let hymn = Song(title: "Invented Hymn", language: "en", sections: [SongSection(id: "v1", kind: .verse, number: 1, lines: [SongLine(text: ["en": "Invented line"])])])
 
-    private func watching(_ watches: Bool = false) throws -> (AppState, Library, Diagnostics) {
+    private func watching(_ watches: Bool = false, at path: String = "Library") throws -> (AppState, Library, Diagnostics) {
         _ = TestHome.folder
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("LibraryWatchingTests-\(UUID().uuidString)"), folder = base.appendingPathComponent("Library")
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("LibraryWatchingTests-\(UUID().uuidString)"), folder = base.appendingPathComponent(path)
         addTeardownBlock { try? FileManager.default.removeItem(at: base) }
         let diagnostics = Diagnostics(folder: base.appendingPathComponent("Journal")), state = AppState(settings: nil, diagnostics: diagnostics, watchesLibrary: watches)
         state.perform(.chooseLibraryFolder(folder))
@@ -33,8 +33,8 @@ import XCTest
         return data
     }
 
-    private func changed(_ state: AppState, _ change: LibraryChange) {
-        state.libraryChanged(change)
+    private func changed(_ state: AppState, _ change: LibraryChange, in folder: URL? = nil) {
+        state.libraryChanged(change, in: folder ?? state.libraryFolder)
         settle(state, turns: 4)
     }
 
@@ -149,7 +149,7 @@ import XCTest
         _ = try outside(state, title: "Changed Elsewhere", url)
         changed(state, .rescan)
         XCTAssertEqual(state.program.plan.title, "Changed Elsewhere")
-        XCTAssertTrue(try journal(diagnostics).contains(#""activity":"files=2","name":"libraryRescanned""#), "the service and its song, never read before")
+        XCTAssertTrue(try journal(diagnostics).contains(#""activity":"files=1","name":"libraryRescanned""#), "the service; its song is unchanged")
         try Song(id: hymn.id, title: "Changed Elsewhere", language: "en", sections: hymn.sections).encoded().write(to: songURL)
         changed(state, .files([songURL]))
         XCTAssertEqual(state.program.songs[hymn.id]?.title, "Changed Elsewhere")
@@ -180,5 +180,131 @@ import XCTest
         _ = try outside(state, title: "Changed Elsewhere", url)
         let reloaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in MainActor.assumeIsolated { state.program.plan.title == "Changed Elsewhere" } }, object: nil)
         wait(for: [reloaded], timeout: 10)
+    }
+
+    /// The alerts published, counted.
+    private func alerts(_ state: AppState) -> (AnyCancellable, () -> Int) {
+        var count = 0
+        return (state.$alert.compactMap { $0 }.sink { _ in count += 1 }, { count })
+    }
+
+    /// R3-001: an external change of the service on air, or of a song of it, is told once, never over another alert showing; a new change once more.
+    func testAChangeOnAirIsToldOnceAndNeverOverAnotherAlert() throws {
+        let (state, library, _) = try watching()
+        let songURL = try library.save(hymn)
+        let url = try openService(state, library, Plan(title: "Invented", date: "2026-11-15", items: [PlanItem(id: "a", kind: .song, song: hymn.id)]))
+        state.perform(.nextSlide)
+        let (watching, count) = alerts(state)
+        _ = try outside(state, title: "Changed Elsewhere", url)
+        for _ in 0..<3 { changed(state, .files([url])) }
+        XCTAssertEqual(count(), 1, "the same bytes again tell nothing")
+        _ = try outside(state, title: "Changed Again", url)
+        changed(state, .files([url]))
+        XCTAssertEqual(count(), 1, "never over the alert showing")
+        state.alertClosed(try XCTUnwrap(state.alert))
+        changed(state, .files([url]))
+        XCTAssertEqual(count(), 2, "a change not told yet, once the alert is closed")
+        state.alertClosed(try XCTUnwrap(state.alert))
+        try Song(id: hymn.id, title: "Changed Elsewhere", language: "en", sections: hymn.sections).encoded().write(to: songURL)
+        for _ in 0..<2 { changed(state, .files([songURL])) }
+        XCTAssertEqual(count(), 3, "a song of the service on air, once")
+        XCTAssertEqual(state.program.songs[hymn.id], hymn)
+        watching.cancel()
+    }
+
+    /// R3-002: a rescan checks only the files the app read; songs it never read are not changes.
+    func testARescanChecksOnlyTheFilesTheAppRead() throws {
+        let (state, library, diagnostics) = try watching()
+        for number in 1...5 { try library.save(Song(title: "Unread Invented \(number)", language: "en", sections: hymn.sections)) }
+        changed(state, .rescan)
+        XCTAssertTrue(try journal(diagnostics).contains(#""activity":"files=0","name":"libraryRescanned""#))
+    }
+
+    /// R1-001: a copy a sync tool made of a song of the program, holding its id, only lists the library again; the file read reloads it.
+    func testASyncDuplicateNeverReplacesTheProgramsVersion() throws {
+        let (state, library, diagnostics) = try watching()
+        let songURL = try library.save(hymn)
+        _ = try openService(state, library, Plan(title: "Invented", date: "2026-11-15", items: [PlanItem(id: "a", kind: .song, song: hymn.id)]))
+        let duplicate = library.songsFolder.appendingPathComponent("Invented Hymn 2.song.json")
+        try Song(id: hymn.id, title: "Synced Duplicate", language: "en", sections: hymn.sections).encoded().write(to: duplicate)
+        changed(state, .files([duplicate]))
+        XCTAssertEqual(state.program.songs[hymn.id], hymn)
+        XCTAssertTrue(try journal(diagnostics).contains(#""activity":"files=0","name":"libraryChanged""#), "the lists are read again")
+        try Song(id: hymn.id, title: "Changed Elsewhere", language: "en", sections: hymn.sections).encoded().write(to: songURL)
+        changed(state, .files([songURL]))
+        XCTAssertEqual(state.program.songs[hymn.id]?.title, "Changed Elsewhere")
+    }
+
+    /// R3-003: a presentation has no unsaved state: Scaling writes its file at once, so a change made after it reloads it, never a conflict.
+    func testAPresentationIsReloadedAfterItsScalingIsWritten() throws {
+        let (state, library, _) = try watching()
+        let media = MediaReference(path: "Media/a.png", sha256: String(repeating: "0", count: 64))
+        let image = PresentationElement(id: "e1", kind: .image, frame: ThemeFrame(x: 0, y: 0, width: 1, height: 1), media: media, scaling: .fit)
+        let deck = Presentation(title: "Invented Deck", slides: [PresentationSlide(id: "s1", elements: [image])])
+        let deckURL = try library.save(deck)
+        _ = try openService(state, library, Plan(title: "Deck Service", date: "2026-11-15", items: [PlanItem(id: "p1", kind: .presentation, presentation: deck.id)]))
+        state.perform(.setPresentationScaling(id: deck.id, .fill))
+        settle(state, turns: 3)
+        var changed = try library.loadPresentation(at: deckURL)
+        XCTAssertEqual(changed.slides[0].elements[0].scaling, .fill, "written at once")
+        changed.title = "Changed Elsewhere"
+        try changed.encoded().write(to: deckURL)
+        self.changed(state, .files([deckURL]))
+        XCTAssertEqual(state.program.presentations[deck.id], changed)
+        XCTAssertTrue(state.conflicts.isEmpty)
+    }
+
+    /// R3-004: a change made elsewhere while the open song has edits that do not validate is told once, and its save, once valid, is a conflict.
+    func testAChangeWhileTheSongDoesNotValidateBecomesAConflictOnceValid() throws {
+        let (state, library, _) = try watching()
+        var song = hymn
+        song.sections[0].lines[0].chords = [SongChord(at: 10, chord: "G")]
+        let url = try library.save(song)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        state.perform(.setLines(sectionID: "v1", lines: ["Short"]))
+        XCTAssertNil(try? state.song.validate(), "the chord is past the words")
+        let (watching, count) = alerts(state)
+        let outside = try Song(id: song.id, title: "Changed Elsewhere", language: "en", sections: song.sections).encoded()
+        try outside.write(to: url)
+        for _ in 0..<2 { changed(state, .files([url])) }
+        XCTAssertEqual(count(), 1)
+        XCTAssertEqual(state.alert?.title, Strings.text("The song was changed outside the app."))
+        state.perform(.setLines(sectionID: "v1", lines: ["Long enough invented line"]))
+        state.perform(.saveSong)
+        settle(state, turns: 3)
+        XCTAssertEqual(try Data(contentsOf: url), outside)
+        XCTAssertEqual(state.conflicts[song.id].map { try? Song.decode(from: Data(contentsOf: $0.copy)) }, state.song)
+        watching.cancel()
+    }
+
+    /// R3-006: a report from the folder that was the library before another was chosen is ignored.
+    func testAReportFromThePreviousFolderIsIgnored() throws {
+        let (state, library, diagnostics) = try watching()
+        let url = try openService(state, library)
+        state.perform(.chooseLibraryFolder(library.folder.deletingLastPathComponent().appendingPathComponent("Other")))
+        settle(state)
+        _ = try outside(state, title: "Changed Elsewhere", url)
+        changed(state, .files([url]), in: library.folder)
+        changed(state, .rescan, in: library.folder)
+        changed(state, .files([url]))
+        XCTAssertEqual(state.program.plan.title, "Invented")
+        let events = try journal(diagnostics)
+        XCTAssertFalse(events.contains("libraryChanged") || events.contains("libraryRescanned"), events)
+    }
+
+    /// R3-007: media is found by its path in the library, not by a folder named Media above it.
+    func testMediaIsFoundByItsPathInTheLibrary() throws {
+        let (state, library, _) = try watching(at: "Media/Library")
+        let image = library.folder.appendingPathComponent("Media/invented.png")
+        try Data("invented image".utf8).write(to: image)
+        changed(state, .files([library.songsFolder.appendingPathComponent("unread.song.json")]))
+        state.mediaQueue.sync {}
+        settle(state)
+        XCTAssertEqual(state.mediaFiles, [], "a song is not media")
+        changed(state, .files([image]))
+        state.mediaQueue.sync {}
+        settle(state)
+        XCTAssertEqual(state.mediaFiles.map(\.path), ["Media/invented.png"])
     }
 }

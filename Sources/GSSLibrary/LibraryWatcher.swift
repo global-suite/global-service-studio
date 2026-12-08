@@ -25,19 +25,27 @@ public final class LibraryWatcher: @unchecked Sendable {
     private static let rescans = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
                                                          | kFSEventStreamEventFlagRootChanged)
 
+    /// What a batch of events with these flags reports about these paths.
+    static func change(flags: [FSEventStreamEventFlags], paths: [String]) -> LibraryChange {
+        flags.contains { $0 & rescans != 0 } ? .rescan : .files(paths.map { URL(fileURLWithPath: $0) })
+    }
+
     /// Reports a batch of events to the stream's handler.
     private static let report: FSEventStreamCallback = { _, info, count, paths, flags, _ in
         let handler = Unmanaged<Handler>.fromOpaque(info!).takeUnretainedValue()
-        if (0..<count).contains(where: { flags[$0] & rescans != 0 }) { return handler.report(.rescan) }
-        handler.report(.files((unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []).map { URL(fileURLWithPath: $0) }))
+        handler.report(change(flags: Array(UnsafeBufferPointer(start: flags, count: count)), paths: unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []))
     }
 
     /// A started stream, which owns the handler and releases it with itself, so a callback already queued never outlives what it calls.
     private static func stream(_ folder: URL, _ latency: TimeInterval, _ handler: Handler, _ queue: DispatchQueue) -> FSEventStreamRef? {
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passRetained(handler).toOpaque(), retain: nil,
+        let info = Unmanaged.passRetained(handler)
+        var context = FSEventStreamContext(version: 0, info: info.toOpaque(), retain: nil,
                                            release: { Unmanaged<Handler>.fromOpaque($0!).release() }, copyDescription: nil)
         let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagUseCFTypes
-        guard let stream = FSEventStreamCreate(nil, report, &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, FSEventStreamCreateFlags(flags)) else { return nil }
+        guard let stream = FSEventStreamCreate(nil, report, &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, FSEventStreamCreateFlags(flags)) else {
+            info.release()
+            return nil
+        }
         FSEventStreamSetDispatchQueue(stream, queue)
         if FSEventStreamStart(stream) { return stream }
         FSEventStreamInvalidate(stream)

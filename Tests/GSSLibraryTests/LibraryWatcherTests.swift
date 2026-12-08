@@ -1,5 +1,6 @@
+import CoreServices
 import GSSCore
-import GSSLibrary
+@testable import GSSLibrary
 import XCTest
 
 /// ADR 0007, rules 2 and 4: the library folder is watched with FSEvents, and the app's own writes are recognised by their content hash.
@@ -42,5 +43,14 @@ final class LibraryWatcherTests: XCTestCase {
         let other = library.songsFolder.appendingPathComponent("other.song.json")
         try outside.write(to: other)
         XCTAssertNil(try XCTUnwrap(check.change(of: other)).id, "a file the app never read or wrote")
+    }
+
+    /// R3-005: dropped events, a subfolder to scan again or the folder moved mean a rescan; other events report their files.
+    func testDroppedEventsAndAMovedFolderAreARescan() {
+        let files = LibraryWatcher.change(flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemModified)], paths: ["/invented/a.song.json"])
+        XCTAssertEqual(files, .files([URL(fileURLWithPath: "/invented/a.song.json")]))
+        for flag in [kFSEventStreamEventFlagUserDropped, kFSEventStreamEventFlagKernelDropped, kFSEventStreamEventFlagMustScanSubDirs, kFSEventStreamEventFlagRootChanged] {
+            XCTAssertEqual(LibraryWatcher.change(flags: [0, FSEventStreamEventFlags(flag)], paths: ["/invented/a.song.json", "/invented"]), .rescan, "\(flag)")
+        }
     }
 }

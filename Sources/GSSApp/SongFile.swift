@@ -79,10 +79,11 @@ extension MainWindowController {
         }
     }
 
-    /// Shows a failure as an alert on the window.
+    /// Shows a failure as an alert on the window, and tells the state once it is closed.
     func show(_ failure: AppAlert) {
         let alert = NSAlert()
         (alert.messageText, alert.informativeText) = (failure.title, failure.message)
-        if let window, window.isVisible, !showsAlertsModally { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        guard let window, window.isVisible, !showsAlertsModally else { alert.runModal(); return state.alertClosed(failure) }
+        alert.beginSheetModal(for: window) { [weak self] _ in self?.state.alertClosed(failure) }
     }
 }
