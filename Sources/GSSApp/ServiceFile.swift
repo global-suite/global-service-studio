@@ -71,21 +71,33 @@ enum ServiceFile {
 
 extension MainWindowController: NSOpenSavePanelDelegate {
     /// Asks the questions `ServiceFile.questions` gives, one alert at a time, with `ask`; false when the operator cancels or saving fails.
-    /// Save waits for its write, so a failed save never lets the service it protected be replaced (S1c).
+    /// Save waits for its write, so a failed save never lets the service it protected be replaced (S1c). Quitting autosaves first, without waiting,
+    /// and asks nothing when the service's write was asked for: quitting waits for it with `finishWrites` (ADR 0013, section 2).
     func mayReplaceService(quitting: Bool = false, ask: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
-        for question in ServiceFile.questions(unsaved: state.hasUnsavedServiceChanges, onAir: state.isOnAir, quitting: quitting) {
+        let autosaved = quitting && state.autosave()
+        // While the question is open, autosave never writes the service, so Don't Save is kept; Cancel lets it write the changes later.
+        state.asksAboutService = true
+        defer { state.asksAboutService = false }
+        for question in ServiceFile.questions(unsaved: state.hasUnsavedServiceChanges && !autosaved, onAir: state.isOnAir, quitting: quitting) {
             let alert = NSAlert(), save = question == .saveChanges
             alert.messageText = Strings.text(save ? "Do you want to save the changes to this service?" : "This ends what is on air.")
             alert.informativeText = Strings.text(save ? "Your changes are lost if you don't save them." : "The words leave the screens and the background stays.")
             for title in save ? ["Save", "Don't Save", "Cancel"] : ["Continue", "Cancel"] { alert.addButton(withTitle: Strings.text(title)) }
             alert.buttons.last?.keyEquivalent = "\u{1b}"
             let answer = ask(alert)
-            if answer == (save ? .alertThirdButtonReturn : .alertSecondButtonReturn) { return false }
+            if answer == (save ? .alertThirdButtonReturn : .alertSecondButtonReturn) {
+                state.resumeAutosave()
+                return false
+            }
+            // Don't Save: the changes are never autosaved, even when the service stays open because another one could not be read.
+            if save, answer == .alertSecondButtonReturn { state.discardsService = true }
             if save, answer == .alertFirstButtonReturn {
                 state.saveService(waiting: true)
                 if state.hasUnsavedServiceChanges { return false }
             }
         }
+        // Quitting goes ahead: no autosave starts while it waits for the writes.
+        if quitting { state.autosaveTimer?.invalidate() }
         return true
     }
 
