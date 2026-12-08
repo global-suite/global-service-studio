@@ -25,7 +25,11 @@ import XCTest
         addTeardownBlock { defaults.removePersistentDomain(forName: name) }
         let settings = AppSettings(defaults: defaults)
         settings.libraryFolder = folder.appendingPathComponent("Library")
-        return AppState(settings: settings)
+        let state = AppState(settings: settings)
+        // The test folder is removed after this block: let the library's file and media work end first, or a listing that opens the
+        // library recreates its folders while they are removed (EPERM on CI).
+        addTeardownBlock { state.fileQueue.sync {}; state.mediaQueue.sync {}; state.fileQueue.sync {} }
+        return state
     }
 
     /// A 4 × 2 red PNG made with Core Graphics.
