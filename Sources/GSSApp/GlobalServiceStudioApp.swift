@@ -18,7 +18,7 @@ public enum GlobalServiceStudioApp {
     private let diagnostics = Diagnostics(folder: Diagnostics.defaultFolder)
     private let recovery = Recovery(folder: Recovery.defaultFolder)
     private lazy var state = AppState(settings: settings, indexURL: LibraryIndex.defaultURL, diagnostics: diagnostics, recovery: recovery,
-                                             discarded: Recovery.discardedFolder)
+                                             discarded: Recovery.discardedFolder, autosaveDelay: 1.5, drafts: Recovery.draftsFolder)
     private lazy var settingsWindow = SettingsWindowController(state: state, settings: settings)
     private lazy var windowController = MainWindowController(state: state)
     private lazy var audienceOutput = AudienceOutputController(state: state, operatorWindow: windowController.window)
@@ -68,7 +68,7 @@ public enum GlobalServiceStudioApp {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// Asks to save unsaved changes to the service before quitting, then waits for every write already asked for, so none is lost:
+    /// Autosaves at once and asks to save unsaved changes to the service before quitting, then waits for every write already asked for, so none is lost:
     /// `.terminateLater` leaves the main thread free to apply their results, and only a failed write keeps the app open, with its alert.
     /// A quit that goes ahead removes the unclean-exit marker first (ADR 0013, section 1).
     /// A save that found its file changed outside the app is not a failed write: the operator's version is on disk in the conflict copy, so the

@@ -78,6 +78,9 @@ public final class Recovery: Sendable {
     /// Trash, outside the library folder, so no sync tool copies it.
     static let discardedFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("GlobalServiceStudio/Discarded")
 
+    /// `~/Library/Application Support/GlobalServiceStudio/Recovery/Drafts`: where autosave keeps a song that does not validate (ADR 0013, section 2).
+    static let draftsFolder = defaultFolder?.appendingPathComponent("Drafts")
+
     let folder: URL?
     let queue = DispatchQueue(label: "GSS recovery", qos: .utility)
     /// Whether the current run of failed writes was logged; internal so the tests can read it.

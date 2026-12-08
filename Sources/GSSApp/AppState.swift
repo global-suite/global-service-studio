@@ -308,12 +308,22 @@ public typealias ScreenID = UInt32
     /// The background and full-screen choices a resume in progress made, which stopping it cancels.
     private var resumeChoices: (background: Int?, video: Int?) = (nil, nil)
 
+    /// How long autosave waits after the last edit (ADR 0013, section 2); nil saves only on Save, as tests that do not test autosave expect.
+    private let autosaveDelay: TimeInterval?
+    /// The folder of the drafts of songs that do not validate, in the recovery folder; nil keeps none.
+    private let drafts: URL?
+    /// The id of the prepared song kept as a draft because it does not validate; nil once it is saved.
+    @Published public private(set) var draftSong: UUID?
+    /// The song edited since autosave or Save last asked to write it, and the wait after the last edit.
+    private var unsavedSong: Song?, autosaveTimer: Timer?
+
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil),
-                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = nil) {
+                trash: (@Sendable (URL) throws -> Void)? = nil, discarded: URL? = nil, autosaveDelay: TimeInterval? = nil, drafts: URL? = nil) {
         // The Trash is the default in the body, not the parameter: Swift 6.1 (CI) crashes lowering a throwing closure as a default argument.
         let trash = trash ?? { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
         (self.indexURL, self.indexQueue, self.diagnostics, self.recovery, self.trash, self.discarded) = (indexURL, indexQueue, diagnostics, recovery, trash, discarded)
+        (self.autosaveDelay, self.drafts) = (autosaveDelay, drafts)
         let mode = settings?.repetitionMode ?? .separateSlides, parts = SongPart.parts(of: SampleSong.song, mode: mode)
         (song, self.parts, slides, repetitionMode, self.settings) = (SampleSong.song, parts, parts.flatMap(\.slides), mode, settings)
         // A plan with the sample song, run until a plan is opened.
@@ -358,6 +368,8 @@ public typealias ScreenID = UInt32
     /// The audience output shows only with a display chosen, and clearing the display hides it.
     public func perform(_ command: AppCommand) {
         guard !editsItemInConflict(command) else { return command == .saveSong ? savePaused(song.id) : () }
+        // Leaving the song, for another song or a plan item, saves at once (ADR 0013, section 2).
+        switch command { case .loadSong, .openLibrarySong, .openMostRecentSong, .openSongFile, .selectPlanItem: autosave(); default: break }
         performing += 1
         let before = performing == 1 ? (index: programIndex, cleared: isCleared, outputs: outputsShown) : nil
         if before != nil { diagnostics.watchdog.setActivity(command.diagnosticName) }
@@ -459,7 +471,10 @@ public typealias ScreenID = UInt32
                     self.retryCueImages()
                 }
             }
-        case .saveSong: saveInOrder { [weak self, requested = song] in self?.saveSong(requested) }
+        case .saveSong:
+            // Save writes the current song, so the autosave waiting for it has nothing left to write.
+            unsavedSong = nil
+            saveInOrder { [weak self, requested = song] in self?.saveSong(requested) }
         case .openMostRecentSong:
             songLoads += 1
             let load = songLoads, chosen = chosenFolder
@@ -824,10 +839,13 @@ public typealias ScreenID = UInt32
 
     /// Saves the song asked for with `write`: the current one while it has its id, else that one; marked open only when written and still prepared.
     private func saveSong(_ requested: Song) {
-        let song = song.id == requested.id ? song : requested, index = index, check = saveCheck
+        let song = song.id == requested.id ? song : requested, index = index, check = saveCheck, draft = draftFile(song.id)
         write("The song could not be saved.", { folder in
-            guard let index, index.library.folder == folder else { return (try Library.open(folder).save(song, checking: check), false) }
-            return (try index.save(song, checking: check), true)
+            let indexed = index.flatMap { $0.library.folder == folder ? $0 : nil }
+            let url = try indexed?.save(song, checking: check) ?? Library.open(folder).save(song, checking: check)
+            // Its draft, written before this save on `fileQueue`, holds an older version.
+            if let draft { try? FileManager.default.removeItem(at: draft) }
+            return (url, indexed != nil)
         }, savedCopy: { [weak self] in
             // Edits made while this save ran go into the copy too (`savedElsewhere`).
             if let self, self.song.id == song.id, self.song != song { self.saveSong(self.song) }
@@ -835,7 +853,53 @@ public typealias ScreenID = UInt32
             guard let self else { return }
             self.diagnostics.record(DiagnosticEvent(name: "songSaved", item: song.id.uuidString.lowercased()), .library)
             if self.song == song { self.openSongFile = url }
+            // A newer version of the song may be a draft, so the mark stays until that one is saved.
+            if self.draftSong == song.id, self.song == song || self.song.id != song.id { self.draftSong = nil }
             indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
+        }
+    }
+
+    /// Waits `autosaveDelay` after an edit, each edit starting the wait again, then autosaves.
+    private func scheduleAutosave() {
+        guard let autosaveDelay else { return }
+        autosaveTimer?.invalidate()
+        let timer = Timer(timeInterval: autosaveDelay, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.autosave() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autosaveTimer = timer
+    }
+
+    /// Saves now what autosave waits to save, with the saves of Save (ADR 0013, section 2): the song edited and the changed service. An item in
+    /// conflict, or the service Keep My Version replaced, is skipped without an alert; a song that does not validate is written to `drafts`, not
+    /// to the library, and marked in `draftSong`. `waiting` writes the service before returning, for the question before it is replaced or the app quits.
+    func autosave(waiting: Bool = false) {
+        guard autosaveDelay != nil else { return }
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+        if let edited = unsavedSong, conflicts[edited.id] == nil {
+            if (try? edited.validate()) != nil { saveInOrder { [weak self] in self?.saveSong(edited) } } else { keepDraft(edited) }
+        }
+        unsavedSong = nil
+        guard hasUnsavedServiceChanges, conflicts[program.plan.id] == nil, !showsReplacedService else { return }
+        if waiting { return writeService(program.plan, waiting: true) }
+        saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested) }
+    }
+
+    /// The draft file of a song in `drafts`.
+    private func draftFile(_ id: UUID) -> URL? { drafts?.appendingPathComponent("\(id.uuidString.lowercased()).song.json") }
+
+    /// Writes a song that does not validate to its draft file on `fileQueue`, so a later save of it removes the draft after it.
+    private func keepDraft(_ song: Song) {
+        draftSong = song.id
+        guard let file = draftFile(song.id) else { return }
+        let diagnostics = diagnostics
+        fileQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try song.encoded().write(to: file, options: .atomic)
+            } catch { diagnostics.failed("The draft could not be written.", error, .library) }
         }
     }
 
@@ -976,6 +1040,7 @@ public typealias ScreenID = UInt32
     private func planChanged(_ plan: Plan, songs: [UUID: Song]? = nil, presentations: [UUID: Presentation]? = nil) {
         rebuildProgram(plan: plan, songs: songs, presentations: presentations)
         if !hasUnsavedServiceChanges { hasUnsavedServiceChanges = true }
+        scheduleAutosave()
     }
 
     /// Reads a song file off the main actor and adds it like `add`, then, given `after` and `.end`, moves it from the end to just after the plan item
@@ -1018,9 +1083,11 @@ public typealias ScreenID = UInt32
         if cuePosition?.item == previous?.item { applyBackgroundCue(from: previous) }
     }
 
-    /// Puts the edited prepared song into the program when the plan holds it.
+    /// Puts the edited prepared song into the program when the plan holds it, and autosaves it after the wait.
     private func preparedSongChanged() {
         if program.songs[song.id] != nil { rebuildProgram(songs: program.songs.merging([song.id: song]) { $1 }) }
+        unsavedSong = song
+        scheduleAutosave()
     }
 
     /// Points `liveIndex` at the live slide within the prepared song when the live item shows exactly its slides, else -1, and moves the window
