@@ -40,9 +40,9 @@ import XCTest
     private func type(_ state: AppState, _ line: String, in part: String = "v1") { state.perform(.setLines(sectionID: part, lines: [line])) }
     private func draft(_ drafts: URL, _ song: Song) -> URL { drafts.appendingPathComponent("\(song.id.uuidString.lowercased()).song.json") }
 
-    /// The pause ends: autosave runs, then the saves it asked for.
+    /// The pause ends: the timer, or autosave when none waits, runs, then the saves it asked for.
     private func pause(_ state: AppState) {
-        state.autosave()
+        if let timer = state.autosaveTimer { timer.fire() } else { state.autosave() }
         settle(state, turns: 3)
     }
 
@@ -133,10 +133,10 @@ import XCTest
         _ = try openService(state, library)
         try breakPlans(library)
         edit(state, "Unwritten Invented")
-        XCTAssertTrue(state.autosaveBeforeQuit(), "quitting waits for the write instead of asking")
+        XCTAssertTrue(state.autosave(), "quitting waits for the write instead of asking")
         finishWrites(state, false)
         XCTAssertEqual(state.alert?.title, Strings.text("The service could not be saved."))
-        XCTAssertFalse(state.autosaveBeforeQuit(), "autosave is failing, so the question asks")
+        XCTAssertFalse(state.autosave(), "autosave is failing, so the question asks")
         XCTAssertEqual(ServiceFile.questions(unsaved: state.hasUnsavedServiceChanges, onAir: false, quitting: true), [.saveChanges])
     }
 
@@ -156,6 +156,86 @@ import XCTest
         pause(state)
         XCTAssertEqual(try title(url), "Invented")
         XCTAssertEqual(state.program.plan.title, "Other Invented")
+    }
+
+    /// B1: the pause ending while the question is open never writes the service before Don't Save.
+    func testThePauseEndingDuringTheQuestionKeepsDontSave() throws {
+        let (state, library, _, _) = try autosaving()
+        let url = try openService(state, library), controller = MainWindowController(state: state)
+        addTeardownBlock { controller.close() }
+        edit(state, "Not Kept")
+        XCTAssertTrue(controller.mayReplaceService { _ in state.autosaveTimer?.fire(); return .alertSecondButtonReturn })
+        state.perform(.newService)
+        settle(state, turns: 4)
+        XCTAssertEqual(try title(url), "Invented")
+    }
+
+    /// B1: the timer runs in the modal run loop of the question too, and still writes nothing before Don't Save.
+    func testTheModalRunLoopNeverAutosavesBeforeDontSave() throws {
+        _ = TestHome.folder
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("AutosaveTests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let state = AppState(settings: nil, diagnostics: Diagnostics(folder: base.appendingPathComponent("Journal")), autosaveDelay: 0.1, drafts: base.appendingPathComponent("Drafts"))
+        state.perform(.chooseLibraryFolder(base.appendingPathComponent("Library"))); settle(state)
+        let url = try openService(state, try Library.open(base.appendingPathComponent("Library"))), controller = MainWindowController(state: state)
+        addTeardownBlock { controller.close() }
+        edit(state, "Not Kept")
+        XCTAssertTrue(controller.mayReplaceService { _ in
+            let end = Date().addingTimeInterval(0.6)
+            while Date() < end { RunLoop.main.run(mode: .modalPanel, before: end) }
+            return .alertSecondButtonReturn
+        })
+        state.perform(.newService); settle(state, turns: 4)
+        XCTAssertEqual(try title(url), "Invented")
+    }
+
+    /// B1: Cancel keeps the service and its changes, so autosave waits to write them again.
+    func testCancellingTheQuestionAutosavesLater() throws {
+        let (state, library, _, _) = try autosaving()
+        let url = try openService(state, library), controller = MainWindowController(state: state)
+        addTeardownBlock { controller.close() }
+        edit(state, "Kept Later")
+        XCTAssertFalse(controller.mayReplaceService { _ in state.autosaveTimer?.fire(); return .alertThirdButtonReturn })
+        state.autosaveTimer?.fire()
+        settle(state, turns: 3)
+        XCTAssertEqual(try title(url), "Kept Later")
+    }
+
+    /// B2: Save of a song that does not validate fails, and the song still goes to its draft at the pause.
+    func testSaveOnASongThatDoesNotValidateStillKeepsItsDraft() throws {
+        let (state, _, drafts, _) = try autosaving()
+        state.perform(.loadSong(invalidHymn)); type(state, "Edited invented line")
+        state.perform(.saveSong); settle(state, turns: 3)
+        pause(state)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft(drafts, hymn).path))
+    }
+
+    /// B3: quitting while the service's autosave fails asks the question, and still writes the pending draft.
+    func testQuittingWhileAutosaveFailsStillWritesThePendingDraft() throws {
+        let (state, library, drafts, _) = try autosaving()
+        _ = try openService(state, library); try breakPlans(library)
+        edit(state, "Unwritten"); pause(state)
+        state.perform(.loadSong(invalidHymn)); type(state, "Quit invented line")
+        _ = state.autosave()
+        finishWrites(state, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft(drafts, hymn).path))
+    }
+
+    /// A1: a song saved while the service's autosave keeps failing does not end the service's run of failures, so it is not told again.
+    func testEachKindHasItsOwnRunOfFailures() throws {
+        let (state, library, _, _) = try autosaving()
+        state.perform(.newService)
+        let song = try library.save(hymn)
+        state.perform(.openLibrarySong(song)); settle(state)
+        // Read-only, so only services fail to be written.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: library.plansFolder.path)
+        addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: library.plansFolder.path) }
+        let (watching, titles) = alerts(state)
+        edit(state, "One"); pause(state)
+        type(state, "Saved invented line"); edit(state, "Two"); pause(state)
+        XCTAssertEqual(try words(song), "Saved invented line")
+        XCTAssertEqual(titles(), [Strings.text("The service could not be saved.")])
+        watching.cancel()
     }
 
     /// R4-002: a write that keeps failing is told once, journaled each time and tried again later each time; after a write that works, a new
@@ -296,7 +376,7 @@ import XCTest
         let (state, _, drafts, _) = try autosaving()
         state.perform(.loadSong(invalidHymn))
         type(state, "Quit invented line")
-        XCTAssertFalse(state.autosaveBeforeQuit())
+        XCTAssertFalse(state.autosave())
         finishWrites(state, true)
         XCTAssertEqual(try Data(contentsOf: draft(drafts, hymn)), try state.song.encoded())
     }
