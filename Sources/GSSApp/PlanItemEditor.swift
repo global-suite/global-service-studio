@@ -103,7 +103,7 @@ struct PlanItemEditor: View {
         let current = deck.slides.lazy.flatMap(\.elements).first { $0.kind == .image }?.effectiveScaling ?? .fit
         return VStack(alignment: .leading, spacing: 4) {
             Picker("", selection: Binding(get: { current }, set: { state.perform(.setPresentationScaling(id: deck.id, $0)) })) {
-                ForEach([("Fit", PresentationImageScaling.fit), ("Fill", .fill), ("Stretch", .stretch)], id: \.0) { Text(Strings.text($0.0)).tag($0.1) }
+                ForEach(PresentationImageScaling.titled, id: \.title) { Text(Strings.text($0.title)).tag($0.scaling) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             Text(Strings.text("Fit shows the whole slide, with the background in the bands. Fill crops the edges. Stretch fills the screen without keeping the proportion."))
