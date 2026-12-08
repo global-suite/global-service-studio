@@ -320,6 +320,9 @@ public typealias ScreenID = UInt32
     private var autosaveFailures: [String: Int] = [:]
     /// Whether the question before the service is replaced or the app quits is open; its answer decides whether the service is written.
     var asksAboutService = false
+    /// Whether the operator answered Don't Save for the changes of the open service: autosave never writes them, until the service is edited
+    /// again, another one starts, or `resumeAutosave` (a cancelled quit).
+    var discardsService = false
     /// The wait after the last edit.
     private(set) var autosaveTimer: Timer?
 
@@ -874,7 +877,7 @@ public typealias ScreenID = UInt32
     }
 
     /// Waits `autosaveDelay` after an edit, each edit starting the wait again, then autosaves; the wait doubles with each autosave failed in a row, up to 32 times.
-    func scheduleAutosave() {
+    private func scheduleAutosave() {
         guard let autosaveDelay else { return }
         autosaveTimer?.invalidate()
         let timer = Timer(timeInterval: autosaveDelay * Double(1 << min(autosaveFailures.values.max() ?? 0, 5)), repeats: false) { [weak self] _ in
@@ -901,10 +904,16 @@ public typealias ScreenID = UInt32
         }
         unsavedSong = nil
         // While the question is open, or once it was answered and another service is being read, the answer decides (`mayReplaceService`).
-        guard hasUnsavedServiceChanges, !asksAboutService, !isServiceLoading, !failing(AutosaveWrite.service), conflicts[program.plan.id] == nil, !showsReplacedService
+        guard hasUnsavedServiceChanges, !asksAboutService, !discardsService, !isServiceLoading, !failing(AutosaveWrite.service), conflicts[program.plan.id] == nil, !showsReplacedService
         else { return false }
         saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested, auto: true) }
         return true
+    }
+
+    /// Autosaves again after the question was cancelled or quitting was: Don't Save no longer applies, and what is unsaved waits for the next pause.
+    func resumeAutosave() {
+        discardsService = false
+        if hasUnsavedServiceChanges || unsavedSong != nil { scheduleAutosave() }
     }
 
     /// An autosave write that failed (R4-002): journaled every time, but told once per run of failures, so no alert sheet repeats over Live, and
@@ -1067,7 +1076,7 @@ public typealias ScreenID = UInt32
         library("The service could not be opened.") { resolved = try resolution.get() }
         diagnostics.record(DiagnosticEvent(name: "serviceOpened", item: plan.id.uuidString.lowercased()), .library)
         perform(.openPlan(plan, songs: resolved.compactMap { $0.song?.song }, presentations: resolved.compactMap { $0.presentation?.presentation }))
-        (serviceFile, hasUnsavedServiceChanges, showsReplacedService) = (file, false, false)
+        (serviceFile, hasUnsavedServiceChanges, showsReplacedService, discardsService) = (file, false, false, false)
         let lines = resolved.filter { $0.problem != nil }.map { item in
             String(format: Strings.text(item.song == nil ? "“%@” is not in the library." : "“%@” uses an arrangement its song does not have."),
                    item.item.title ?? item.song?.song.title ?? item.item.id)
@@ -1079,6 +1088,7 @@ public typealias ScreenID = UInt32
     private func planChanged(_ plan: Plan, songs: [UUID: Song]? = nil, presentations: [UUID: Presentation]? = nil) {
         rebuildProgram(plan: plan, songs: songs, presentations: presentations)
         if !hasUnsavedServiceChanges { hasUnsavedServiceChanges = true }
+        discardsService = false
         scheduleAutosave()
     }
 

@@ -189,6 +189,42 @@ import XCTest
         XCTAssertEqual(try title(url), "Invented")
     }
 
+    /// Don't Save on quit is kept while quitting waits for the writes, even when a retry of a failed autosave runs then; a quit that is cancelled
+    /// autosaves again.
+    func testDontSaveOnQuitIsKeptWhileQuittingWaits() throws {
+        let (state, library, _, _) = try autosaving()
+        let url = try openService(state, library), song = try library.save(hymn), controller = MainWindowController(state: state)
+        // Visible, so the alerts of the failed autosaves are sheets instead of modal alerts that would wait for a click.
+        controller.showWindow(nil)
+        try XCTSkipUnless(controller.window?.isVisible == true, "the alerts would wait for a click")
+        addTeardownBlock { while let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }; controller.close() }
+        state.perform(.openLibrarySong(song))
+        settle(state)
+        let folders = [library.plansFolder, library.songsFolder]
+        for folder in folders { try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path) }
+        addTeardownBlock { for folder in folders { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) } }
+        edit(state, "Not Kept")
+        type(state, "Unwritten invented line")
+        pause(state)
+        XCTAssertNotNil(state.autosaveTimer, "a retry waits")
+        var asked = 0
+        XCTAssertTrue(controller.mayReplaceService(quitting: true) { _ in asked += 1; return .alertSecondButtonReturn })
+        XCTAssertEqual(asked, 1, "the service's autosave fails, so the question asks")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: library.plansFolder.path)
+        let finished = expectation(description: "writes finished")
+        var written: Bool?
+        state.finishWrites { written = $0; finished.fulfill() }
+        // What a retry timer runs, while quitting waits.
+        state.autosave(retrying: true)
+        wait(for: [finished], timeout: 10)
+        settle(state, turns: 3)
+        XCTAssertEqual(written, true)
+        XCTAssertEqual(try title(url), "Invented", "Don't Save is kept")
+        state.resumeAutosave()
+        pause(state)
+        XCTAssertEqual(try title(url), "Not Kept", "a cancelled quit autosaves again")
+    }
+
     /// B1: Cancel keeps the service and its changes, so autosave waits to write them again.
     func testCancellingTheQuestionAutosavesLater() throws {
         let (state, library, _, _) = try autosaving()

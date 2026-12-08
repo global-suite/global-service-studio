@@ -76,8 +76,13 @@ public enum GlobalServiceStudioApp {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         windowController.showsAlertsModally = true
         guard windowController.mayReplaceService(quitting: true) else { windowController.showsAlertsModally = false; return .terminateCancel }
-        state.finishWrites { [recovery, windowController] finished in
-            guard finished else { windowController.showsAlertsModally = false; return NSApp.reply(toApplicationShouldTerminate: false) }
+        state.finishWrites { [recovery, windowController, state] finished in
+            guard finished else {
+                windowController.showsAlertsModally = false
+                // The app stays open: autosave goes on, and a Don't Save answered for quitting no longer applies.
+                state.resumeAutosave()
+                return NSApp.reply(toApplicationShouldTerminate: false)
+            }
             recovery.quit { NSApp.reply(toApplicationShouldTerminate: true) }
         }
         return .terminateLater

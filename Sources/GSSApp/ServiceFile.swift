@@ -86,14 +86,18 @@ extension MainWindowController: NSOpenSavePanelDelegate {
             alert.buttons.last?.keyEquivalent = "\u{1b}"
             let answer = ask(alert)
             if answer == (save ? .alertThirdButtonReturn : .alertSecondButtonReturn) {
-                if state.hasUnsavedServiceChanges { state.scheduleAutosave() }
+                state.resumeAutosave()
                 return false
             }
+            // Don't Save: the changes are never autosaved, even when the service stays open because another one could not be read.
+            if save, answer == .alertSecondButtonReturn { state.discardsService = true }
             if save, answer == .alertFirstButtonReturn {
                 state.saveService(waiting: true)
                 if state.hasUnsavedServiceChanges { return false }
             }
         }
+        // Quitting goes ahead: no autosave starts while it waits for the writes.
+        if quitting { state.autosaveTimer?.invalidate() }
         return true
     }
 
