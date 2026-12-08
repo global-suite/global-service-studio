@@ -20,8 +20,9 @@ struct PrepareView: View {
             let size = SizeClass(contentWidth: proxy.size.width)
             VStack(alignment: .leading, spacing: 20) {
                 SongHeader(song: state.song)
-                if state.draftSong == state.song.id {
-                    Text(Strings.text("This song cannot be saved to the library because it is not valid. Your changes are kept as a draft."))
+                if let draft = state.draftSong, draft.id == state.song.id {
+                    Text(Strings.text(draft.kept ? "This song cannot be saved to the library because it is not valid. Your changes are kept as a draft."
+                                                 : "This song is not valid and could not be kept as a draft."))
                         .font(.system(size: 11)).foregroundColor(Appearance.labelSecondary.color)
                 }
                 VStack(alignment: .leading, spacing: 8) {

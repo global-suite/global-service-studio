@@ -312,10 +312,14 @@ public typealias ScreenID = UInt32
     private let autosaveDelay: TimeInterval?
     /// The folder of the drafts of songs that do not validate, in the recovery folder; nil keeps none.
     private let drafts: URL?
-    /// The id of the prepared song kept as a draft because it does not validate; nil once it is saved.
-    @Published public private(set) var draftSong: UUID?
-    /// The song edited since autosave or Save last asked to write it, and the wait after the last edit.
-    private var unsavedSong: Song?, autosaveTimer: Timer?
+    /// The id of the prepared song that does not validate and whether its draft is kept; nil once it is saved or another version is prepared.
+    @Published public private(set) var draftSong: (id: UUID, kept: Bool)?
+    /// The song edited since autosave or Save last asked to write it.
+    private var unsavedSong: Song?
+    /// How many autosave writes failed in a row.
+    private var autosaveFailures = 0
+    /// The wait after the last edit.
+    private(set) var autosaveTimer: Timer?
 
     public init(settings: AppSettings? = nil, indexURL: (@Sendable (Library) throws -> URL)? = nil, indexQueue: DispatchQueue = DispatchQueue(label: "GSS library index"),
                 diagnostics: Diagnostics = Diagnostics(folder: nil), recovery: Recovery = Recovery(folder: nil),
@@ -690,19 +694,25 @@ public typealias ScreenID = UInt32
 
     /// Runs a write on `fileQueue` with the library folder chosen last, like `readFiles`, and passes its value to `apply` on the main actor once written;
     /// a failure is counted and reported in `alert` with the localized title and the library's message, or `message`. `waiting` writes before returning.
-    /// A `SaveConflict` is reported by `savedElsewhere`, then `savedCopy` runs.
-    private func write<Value: Sendable>(_ title: String, message: String? = nil, waiting: Bool = false, _ work: @escaping @Sendable (URL) throws -> Value,
-                                        savedCopy: (@MainActor @Sendable () -> Void)? = nil, then apply: @escaping @MainActor @Sendable (Value) -> Void) {
+    /// A `SaveConflict` is reported by `savedElsewhere`, then `savedCopy` runs. Another failure runs `failed`; with `auto`, an autosave's, it is told by
+    /// `autosaveFailed` instead.
+    private func write<Value: Sendable>(_ title: String, message: String? = nil, waiting: Bool = false, auto: Bool = false, _ work: @escaping @Sendable (URL) throws -> Value,
+                                        savedCopy: (@MainActor @Sendable () -> Void)? = nil, failed: (@MainActor @Sendable () -> Void)? = nil,
+                                        then apply: @escaping @MainActor @Sendable (Value) -> Void) {
         let folder = chosenFolder
         let finish: @MainActor @Sendable (Result<Value, any Error>) -> Void = { [weak self] written in
             guard let self else { return }
-            do { apply(try written.get()) } catch let conflict as SaveConflict {
+            do {
+                apply(try written.get())
+                if auto { self.autosaveFailures = 0 }
+            } catch let conflict as SaveConflict {
                 // Not counted as a failed write: the operator's version is on disk, in the copy, so quitting or replacing the service goes ahead.
                 self.savedElsewhere(conflict)
                 savedCopy?()
             } catch {
                 self.writeFailures += 1
-                self.fail(english: title, message ?? Strings.libraryMessage(for: error), error)
+                failed?()
+                auto ? self.autosaveFailed(title, message ?? Strings.libraryMessage(for: error), error) : self.fail(english: title, message ?? Strings.libraryMessage(for: error), error)
             }
         }
         // No job on `fileQueue` waits for the main thread, so waiting for it cannot deadlock.
@@ -838,32 +848,33 @@ public typealias ScreenID = UInt32
     }
 
     /// Saves the song asked for with `write`: the current one while it has its id, else that one; marked open only when written and still prepared.
-    private func saveSong(_ requested: Song) {
+    /// `auto` is autosave's, tried again after a failure (`retrySong`).
+    private func saveSong(_ requested: Song, auto: Bool = false) {
         let song = song.id == requested.id ? song : requested, index = index, check = saveCheck, draft = draftFile(song.id)
-        write("The song could not be saved.", { folder in
+        write("The song could not be saved.", auto: auto, { folder in
             let indexed = index.flatMap { $0.library.folder == folder ? $0 : nil }
             let url = try indexed?.save(song, checking: check) ?? Library.open(folder).save(song, checking: check)
-            // Its draft, written before this save on `fileQueue`, holds an older version.
+            // Its draft, written by a step before this one (`keepDraft`), holds an older version.
             if let draft { try? FileManager.default.removeItem(at: draft) }
             return (url, indexed != nil)
         }, savedCopy: { [weak self] in
             // Edits made while this save ran go into the copy too (`savedElsewhere`).
             if let self, self.song.id == song.id, self.song != song { self.saveSong(self.song) }
-        }) { [weak self] url, indexed in
+        }, failed: { [weak self] in if auto { self?.retrySong(song) } }) { [weak self] url, indexed in
             guard let self else { return }
             self.diagnostics.record(DiagnosticEvent(name: "songSaved", item: song.id.uuidString.lowercased()), .library)
             if self.song == song { self.openSongFile = url }
             // A newer version of the song may be a draft, so the mark stays until that one is saved.
-            if self.draftSong == song.id, self.song == song || self.song.id != song.id { self.draftSong = nil }
+            if self.draftSong?.id == song.id, self.song == song || self.song.id != song.id { self.draftSong = nil }
             indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
         }
     }
 
-    /// Waits `autosaveDelay` after an edit, each edit starting the wait again, then autosaves.
+    /// Waits `autosaveDelay` after an edit, each edit starting the wait again, then autosaves; the wait doubles with each autosave failed in a row, up to 32 times.
     private func scheduleAutosave() {
         guard let autosaveDelay else { return }
         autosaveTimer?.invalidate()
-        let timer = Timer(timeInterval: autosaveDelay, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: autosaveDelay * Double(1 << min(autosaveFailures, 5)), repeats: false) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated { self.autosave() }
         }
@@ -873,34 +884,59 @@ public typealias ScreenID = UInt32
 
     /// Saves now what autosave waits to save, with the saves of Save (ADR 0013, section 2): the song edited and the changed service. An item in
     /// conflict, or the service Keep My Version replaced, is skipped without an alert; a song that does not validate is written to `drafts`, not
-    /// to the library, and marked in `draftSong`. `waiting` writes the service before returning, for the question before it is replaced or the app quits.
-    func autosave(waiting: Bool = false) {
-        guard autosaveDelay != nil else { return }
+    /// to the library (`keepDraft`). It never waits on the main thread (R4-001). Whether the service's write was asked for.
+    @discardableResult func autosave() -> Bool {
+        guard autosaveDelay != nil else { return false }
         autosaveTimer?.invalidate()
         autosaveTimer = nil
         if let edited = unsavedSong, conflicts[edited.id] == nil {
-            if (try? edited.validate()) != nil { saveInOrder { [weak self] in self?.saveSong(edited) } } else { keepDraft(edited) }
+            if (try? edited.validate()) != nil { saveInOrder { [weak self] in self?.saveSong(edited, auto: true) } } else { keepDraft(edited) }
         }
         unsavedSong = nil
-        guard hasUnsavedServiceChanges, conflicts[program.plan.id] == nil, !showsReplacedService else { return }
-        if waiting { return writeService(program.plan, waiting: true) }
-        saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested) }
+        // A service being replaced is not written: the question before it was answered (`mayReplaceService`).
+        guard hasUnsavedServiceChanges, !isServiceLoading, conflicts[program.plan.id] == nil, !showsReplacedService else { return false }
+        saveInOrder { [weak self, requested = program.plan] in self?.writeService(requested, auto: true) }
+        return true
     }
+
+    /// Autosaves before quitting, unless autosave is failing, when the question asks instead; whether the service's write was asked for, so quitting
+    /// waits for it with `finishWrites` instead of asking. The wait is stopped either way, so no autosave starts during the question.
+    func autosaveBeforeQuit() -> Bool {
+        autosaveTimer?.invalidate()
+        return autosaveFailures == 0 && autosave()
+    }
+
+    /// An autosave write that failed (R4-002): journaled every time, but told once per run of failures, so no alert sheet repeats over Live, and
+    /// tried again quietly after a longer wait.
+    private func autosaveFailed(_ title: String, _ message: String, _ error: any Error) {
+        autosaveFailures += 1
+        if autosaveFailures == 1 { fail(english: title, message, error) } else { diagnostics.failed(title, error, .library) }
+        scheduleAutosave()
+    }
+
+    /// Autosaves the prepared song again at the next try after its autosave failed, unless an edit since already waits.
+    private func retrySong(_ song: Song) { if unsavedSong == nil, self.song.id == song.id { unsavedSong = self.song } }
 
     /// The draft file of a song in `drafts`.
     private func draftFile(_ id: UUID) -> URL? { drafts?.appendingPathComponent("\(id.uuidString.lowercased()).song.json") }
 
-    /// Writes a song that does not validate to its draft file on `fileQueue`, so a later save of it removes the draft after it.
+    /// Writes a song that does not validate to its draft file as a step, like saves, so quitting waits for it and only a later save removes it;
+    /// a failure is an autosave's.
     private func keepDraft(_ song: Song) {
-        draftSong = song.id
-        guard let file = draftFile(song.id) else { return }
-        let diagnostics = diagnostics
-        fileQueue.async {
-            do {
+        let file = draftFile(song.id)
+        saveInOrder { [weak self] in
+            self?.write("This song is not valid and could not be kept as a draft.", auto: true, { _ in
+                guard let file else { throw CocoaError(.fileNoSuchFile) }
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try song.encoded().write(to: file, options: .atomic)
-            } catch { diagnostics.failed("The draft could not be written.", error, .library) }
+            }, failed: { [weak self] in self?.drafted(song, kept: false) }) { [weak self] _ in self?.drafted(song, kept: true) }
         }
+    }
+
+    /// Marks the prepared song as kept as a draft or not, once its draft is written or failed, while it is still that version.
+    private func drafted(_ song: Song, kept: Bool) {
+        if self.song == song { draftSong = (song.id, kept) }
+        if !kept { retrySong(song) }
     }
 
     /// Saves the service with `write`, marking it saved only when written and unchanged since. `waiting` is for the question before the service is
@@ -913,9 +949,9 @@ public typealias ScreenID = UInt32
         writeService(program.plan, waiting: true)
     }
 
-    private func writeService(_ requested: Plan, waiting: Bool = false) {
+    private func writeService(_ requested: Plan, waiting: Bool = false, auto: Bool = false) {
         let plan = program.plan.id == requested.id ? program.plan : requested, check = saveCheck
-        write("The service could not be saved.", waiting: waiting, { try Library.open($0).save(plan, checking: check) }, savedCopy: { [weak self] in
+        write("The service could not be saved.", waiting: waiting, auto: auto, { try Library.open($0).save(plan, checking: check) }, savedCopy: { [weak self] in
             guard let self else { return }
             // Edits made while this save ran go into the copy too (`savedElsewhere`); reopening the service clears the unsaved mark first.
             if self.program.plan == plan { self.hasUnsavedServiceChanges = false } else if self.program.plan.id == plan.id, self.hasUnsavedServiceChanges { self.writeService(self.program.plan) }
@@ -1595,6 +1631,8 @@ public typealias ScreenID = UInt32
         let parts = SongPart.parts(of: song, mode: repetitionMode), slides = parts.flatMap(\.slides)
         guard !slides.isEmpty else { return }
         (self.song, self.parts, self.slides) = (song, parts, slides)
+        // Another song or version is prepared: it is not a draft until autosave keeps it as one.
+        if draftSong != nil { draftSong = nil }
         if selectedPart != 0 { selectedPart = 0 }
         syncLiveIndex()
     }

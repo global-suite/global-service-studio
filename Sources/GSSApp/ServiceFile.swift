@@ -71,11 +71,11 @@ enum ServiceFile {
 
 extension MainWindowController: NSOpenSavePanelDelegate {
     /// Asks the questions `ServiceFile.questions` gives, one alert at a time, with `ask`; false when the operator cancels or saving fails.
-    /// Save waits for its write, so a failed save never lets the service it protected be replaced (S1c). Autosave writes first, waiting the same
-    /// way, so the question is asked only when that write failed (ADR 0013, section 2).
+    /// Save waits for its write, so a failed save never lets the service it protected be replaced (S1c). Quitting autosaves first, without waiting,
+    /// and asks nothing when the service's write was asked for: quitting waits for it with `finishWrites` (ADR 0013, section 2).
     func mayReplaceService(quitting: Bool = false, ask: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
-        state.autosave(waiting: true)
-        for question in ServiceFile.questions(unsaved: state.hasUnsavedServiceChanges, onAir: state.isOnAir, quitting: quitting) {
+        let autosaved = quitting && state.autosaveBeforeQuit()
+        for question in ServiceFile.questions(unsaved: state.hasUnsavedServiceChanges && !autosaved, onAir: state.isOnAir, quitting: quitting) {
             let alert = NSAlert(), save = question == .saveChanges
             alert.messageText = Strings.text(save ? "Do you want to save the changes to this service?" : "This ends what is on air.")
             alert.informativeText = Strings.text(save ? "Your changes are lost if you don't save them." : "The words leave the screens and the background stays.")
