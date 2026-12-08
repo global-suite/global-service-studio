@@ -307,4 +307,84 @@ import XCTest
         settle(state)
         XCTAssertEqual(state.mediaFiles.map(\.path), ["Media/invented.png"])
     }
+
+    /// B1: an invalid song autosave kept as a draft still has edits, so a change elsewhere never replaces it.
+    func testAnInvalidSongKeptAsADraftIsNotReplacedByAChangeElsewhere() throws {
+        _ = TestHome.folder
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("LibraryWatchingTests-\(UUID().uuidString)"), folder = base.appendingPathComponent("Library")
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let state = AppState(settings: nil, diagnostics: Diagnostics(folder: base.appendingPathComponent("Journal")), autosaveDelay: 60, drafts: base.appendingPathComponent("Drafts"))
+        state.perform(.chooseLibraryFolder(folder))
+        settle(state)
+        var song = hymn
+        song.sections[0].lines[0].chords = [SongChord(at: 10, chord: "G")]
+        let url = try Library.open(folder).save(song)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        state.perform(.setLines(sectionID: "v1", lines: ["Short"]))
+        state.autosave()
+        settle(state, turns: 3)
+        try Song(id: song.id, title: "Changed Elsewhere", language: "en", sections: song.sections).encoded().write(to: url)
+        changed(state, .files([url]))
+        XCTAssertEqual(state.song.sections[0].lines[0].text["en"], "Short")
+        XCTAssertNotEqual(state.song.title, "Changed Elsewhere")
+    }
+
+    /// B2: a Save asked for after a change elsewhere was reported, before it is applied, still has the edit: it goes to a conflict copy.
+    func testASaveRacingAChangeElsewhereNeverLosesTheEdit() throws {
+        let (state, library, _) = try watching()
+        let url = try library.save(hymn)
+        state.perform(.openLibrarySong(url))
+        settle(state)
+        state.perform(.setLines(sectionID: "v1", lines: ["Edited invented line"]))
+        try Song(id: hymn.id, title: "Changed Elsewhere", language: "en", sections: hymn.sections).encoded().write(to: url)
+        state.libraryChanged(.files([url]), in: state.libraryFolder)
+        state.perform(.saveSong)
+        settle(state, turns: 6)
+        let copy = state.conflicts[hymn.id].flatMap { try? Song.decode(from: Data(contentsOf: $0.copy)) }
+        XCTAssertEqual(copy?.sections[0].lines[0].text["en"], "Edited invented line", "the edit goes to a conflict copy")
+        XCTAssertEqual(state.song.sections[0].lines[0].text["en"], "Edited invented line")
+    }
+
+    /// B2, for the service: its edits count until its save is written, so a Save racing a change elsewhere goes to a conflict copy.
+    func testAServiceSaveRacingAChangeElsewhereNeverLosesTheEdit() throws {
+        let (state, library, _) = try watching()
+        let url = try openService(state, library)
+        edit(state, "Edited Invented")
+        _ = try outside(state, title: "Changed Elsewhere", url)
+        state.libraryChanged(.files([url]), in: state.libraryFolder)
+        state.perform(.saveService)
+        settle(state, turns: 6)
+        XCTAssertEqual(state.program.plan.title, "Edited Invented")
+        XCTAssertEqual(try state.conflicts[state.program.plan.id].map { try library.loadPlan(at: $0.copy).title }, "Edited Invented")
+    }
+
+    /// Don't Save discards the edits of the service, so a change elsewhere reloads it, as reopening it would.
+    func testAServiceWhoseEditsWereDiscardedIsReloaded() throws {
+        let (state, library, _) = try watching()
+        let url = try openService(state, library)
+        edit(state, "Discarded Invented")
+        state.discardsService = true
+        _ = try outside(state, title: "Changed Elsewhere", url)
+        changed(state, .files([url]))
+        XCTAssertEqual(state.program.plan.title, "Changed Elsewhere")
+        XCTAssertTrue(state.conflicts.isEmpty)
+    }
+
+    /// A save that finds a conflict while the service is on air never replaces another alert showing; the conflict is still listed.
+    func testAConflictOnAirNeverReplacesAnotherAlert() throws {
+        let (state, library, _) = try watching()
+        try library.save(hymn)
+        let url = try openService(state, library, Plan(title: "Invented", date: "2026-11-15", items: [PlanItem(id: "a", kind: .song, song: hymn.id)]))
+        state.perform(.nextSlide)
+        _ = try outside(state, title: "Changed Elsewhere", url)
+        changed(state, .files([url]))
+        let told = try XCTUnwrap(state.alert)
+        edit(state, "Edited On Air")
+        state.perform(.saveService)
+        settle(state, turns: 3)
+        XCTAssertNotNil(state.conflicts[state.program.plan.id])
+        XCTAssertEqual(state.alert, told)
+    }
 }
+

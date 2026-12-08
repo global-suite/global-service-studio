@@ -316,6 +316,9 @@ public typealias ScreenID = UInt32
     @Published public private(set) var draftSong: (id: UUID, kept: Bool)?
     /// The song edited since autosave or Save last asked to write it.
     private var unsavedSong: Song?
+    /// The version of the prepared song its library file held when last read or written; the prepared song has edits while it differs,
+    /// including those a save asked for has not written yet and those only kept as a draft, so a change elsewhere never replaces them.
+    private var storedSong: Song?
     /// How many autosave writes failed in a row, by the English title of the write (`AutosaveWrite`), so each kind has its own run of failures.
     private var autosaveFailures: [String: Int] = [:]
     /// Whether the question before the service is replaced or the app quits is open; its answer decides whether the service is written.
@@ -741,6 +744,8 @@ public typealias ScreenID = UInt32
         guard conflicts[conflict.id] != conflict else { return }
         diagnostics.record(DiagnosticEvent(name: "saveConflict", kind: ConflictKind(conflict).journal), .library)
         conflicts[conflict.id] = conflict
+        // Over Live, another alert showing is never replaced; the conflict is listed in Prepare.
+        guard !isOnAir || alert == nil else { return openLibraryIndex() }
         alert = AppAlert(title: Strings.text(ConflictKind(conflict).title), message: String(format: Strings.text("The file was not overwritten. Your version was saved in the same folder as “%@”."),
                                                                      conflict.copy.lastPathComponent))
         openLibraryIndex()
@@ -877,6 +882,7 @@ public typealias ScreenID = UInt32
             guard let self else { return }
             self.diagnostics.record(DiagnosticEvent(name: "songSaved", item: song.id.uuidString.lowercased()), .library)
             if self.song == song { self.openSongFile = url }
+            if self.song.id == song.id { self.storedSong = song }
             // A newer version of the song may be a draft, so the mark stays until that one is saved.
             if self.draftSong?.id == song.id, self.song == song || self.song.id != song.id { self.draftSong = nil }
             indexed && index === self.index ? self.showLibrary(problems: true) : self.openLibraryIndex()
@@ -1529,7 +1535,7 @@ public typealias ScreenID = UInt32
         for change in changes where conflicts[change.id] == nil {
             let id = change.id
             if id == program.plan.id, hasUnsavedServiceChanges, !discardsService { saveService(); continue }
-            if id == song.id, unsavedSong?.id == id {
+            if id == song.id, song != storedSong {
                 if (try? song.validate()) != nil { unsavedSong = nil; saveInOrder { [weak self, song] in self?.saveSong(song) } }
                 else { tell(change, AppAlert(title: Strings.text(ConflictKind.song.title), message: "")) }
                 continue
@@ -1744,7 +1750,7 @@ public typealias ScreenID = UInt32
 
     private func open(_ song: Song, from file: URL, read: FileRead?) {
         load(song)
-        if self.song == song { openSongFile = file; if let read { opened(file, read, id: song.id) } }
+        if self.song == song { (openSongFile, storedSong) = (file, song); if let read { opened(file, read, id: song.id) } }
     }
 
     private func load(_ song: Song) {
